@@ -1,6 +1,7 @@
 """Tests for collectors.heavy_metrics using mocked local vLLM endpoints."""
 import importlib.util
 import json
+import os
 import socket
 import sys
 import threading
@@ -346,6 +347,8 @@ class RobustnessTests(unittest.TestCase):
                 hm.validate_base_url(bad)
 
 
+@unittest.skipUnless(os.environ.get("SYSLUME_LIVE_SPLIT_TEST") == "1",
+                     "set SYSLUME_LIVE_SPLIT_TEST=1 only for a live split-mode check")
 class LiveSplitModeTests(unittest.TestCase):
     """Read-only split-mode check against the real DGX02 heavy endpoint."""
 

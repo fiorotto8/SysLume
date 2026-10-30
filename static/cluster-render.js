@@ -9,11 +9,13 @@ window.SysClusterRender = (() => {
   const NODE_LABEL = {dgx01: "DGX01", dgx02: "DGX02", dgx03: "DGX03"};
   const NODE_ROLE = {
     dgx01: "controller · dashboard",
-    dgx02: "ollama · heavy backend",
-    dgx03: "ollama · heavy backend",
+    dgx02: "medium-abliterated · pool rank 0",
+    dgx03: "medium · pool rank 1",
   };
   const MODE_LABEL = {
-    split: "Split", "heavy:qwen": "Heavy · Qwen", "heavy:deepseek": "Heavy · DeepSeek",
+    split: "Split", independent: "Independent", pooled: "Pooled · large",
+    "heavy-qwen": "Heavy · Qwen", "heavy-deepseek": "Heavy · DeepSeek",
+    "heavy:qwen": "Heavy · Qwen", "heavy:deepseek": "Heavy · DeepSeek",
     stop: "Stopped", unknown: "Unknown",
   };
 
@@ -28,7 +30,7 @@ window.SysClusterRender = (() => {
     const d = Math.floor(v / 86400), h = Math.floor((v % 86400) / 3600), m = Math.floor((v % 3600) / 60);
     return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m ${Math.floor(v % 60)}s`;
   }
-  function modeClass(mode) { return (["split", "stop", "unknown", "transitioning", "degraded", "unreachable"].includes(mode) ? mode : (mode === "heavy:qwen" || mode === "heavy:deepseek") ? mode.replace("heavy:", "heavy-") : "unknown"); }
+  function modeClass(mode) { return (["split", "independent", "pooled", "heavy-qwen", "heavy-deepseek", "stop", "unknown", "transitioning", "degraded", "unreachable"].includes(mode) ? mode : (mode === "heavy:qwen" || mode === "heavy:deepseek") ? mode.replace("heavy:", "heavy-") : "unknown"); }
 
   function dot(kind) {
     const d = document.createElement("span"); d.className = "dot " + kind; return d;
@@ -71,18 +73,57 @@ window.SysClusterRender = (() => {
       s.textContent = `${label}: ${val}`; meta.append(s);
     };
     metaItem("healthy", cluster.healthy === true, cluster.healthy === true ? "yes" : cluster.healthy === false ? "no" : "n/a");
-    metaItem("transitioning", transitioning === true ? true : transitioning === false ? false : null, transitioning ? "yes" : "no");
+    metaItem("transitioning", !transitioning, transitioning ? "yes" : "no");
     metaItem("controller", cluster.controller === "ok", cluster.controller === "ok" ? "ok" : cluster.controller === "error" ? "error" : "absent");
     if (cluster.error) metaItem("detail", false, String(cluster.error).slice(0, 90));
     block.append(chip, meta);
     grid.append(block);
 
     const sub = document.createElement("div"); sub.className = "subpanels";
-    sub.append(vllmPanel(service));
+    sub.append(["independent", "pooled"].includes(mode) ? inferencePanel(snapshot) : vllmPanel(service));
     sub.append(gatewayPanel(service));
     sub.append(rayOllamaPanel(snapshot));
     grid.append(sub);
     banner.append(grid);
+  }
+
+  // Endpoint readiness comes from the same controller snapshot as the mode.
+  // Fall back to the original independent schema emitted by the controller.
+  function inferenceBackends(snapshot) {
+    const cluster = snapshot && snapshot.cluster || {};
+    const raw = cluster.raw && typeof cluster.raw === "object" ? cluster.raw : {};
+    const independent = raw.independent_vllm || {};
+    const pool = raw.pooled || {};
+    const result = {};
+    ["dgx02", "dgx03"].forEach(id => {
+      const e = independent[id] || {};
+      const models = Array.isArray(e.models) ? e.models : id === "dgx02"
+        ? (raw.heavy_api && raw.heavy_api.models || []) : String(e.model || "").split(",").filter(Boolean);
+      const expected = e.model_expected || (id === "dgx02" ? e.model : null);
+      result[id] = {alias: id === "dgx02" ? "medium-abliterated" : "medium",
+        models, expected, ready: e.health === "200" && !!expected && models.includes(expected)};
+    });
+    const models = Array.isArray(pool.models) ? pool.models : [];
+    result.pool = {alias: "large", models, expected: pool.model_expected,
+      ready: pool.health === "200" && pool.both_ranks_present === true &&
+        !!pool.model_expected && models.includes(pool.model_expected)};
+    return result;
+  }
+
+  function inferencePanel(snapshot) {
+    const mode = snapshot && snapshot.cluster && snapshot.cluster.mode;
+    const transitioning = snapshot && snapshot.cluster && snapshot.cluster.transitioning;
+    const backends = inferenceBackends(snapshot);
+    const rows = [];
+    ["dgx02", "dgx03", "pool"].forEach(id => {
+      const e = backends[id];
+      const expectedActive = mode === "pooled" ? id === "pool" : id !== "pool";
+      const status = transitioning ? "transitioning" : e.ready ? "ready" : expectedActive ? "unavailable" : "inactive";
+      rows.push(line(e.alias, status, transitioning ? "warn" : e.ready ? "good" : expectedActive ? "bad" : "off"));
+      if (e.models.length) rows.push(line(id === "pool" ? "pool model" : id.toUpperCase(), e.models.join(", "), "off"));
+    });
+    if (mode === "pooled") rows.push(line("pool ranks", backends.pool.ready ? "both present" : "not verified", backends.pool.ready ? "good" : "warn"));
+    return panel("Inference backends", rows);
   }
 
   function vllmPanel(s) {
@@ -157,15 +198,15 @@ window.SysClusterRender = (() => {
     return r;
   }
 
-  function renderNodes(nodes) {
+  function renderNodes(nodes, snapshot) {
     const grid = byId("node-grid");
     if (!grid) return;
     if (!nodes) { grid.innerHTML = '<p class="empty">Waiting for node telemetry…</p>'; return; }
     grid.innerHTML = "";
-    NODE_IDS.forEach(id => grid.append(nodeCard(id, (nodes && nodes[id]) || null)));
+    NODE_IDS.forEach(id => grid.append(nodeCard(id, (nodes && nodes[id]) || null, snapshot)));
   }
 
-  function nodeCard(id, entry) {
+  function nodeCard(id, entry, snapshot) {
     const card = document.createElement("article"); card.className = "node-card";
     const state = entry ? entry.state : "unknown";
     card.dataset.state = STATE_BADGE[state] || "unknown";
@@ -193,13 +234,18 @@ window.SysClusterRender = (() => {
 
     const ramTotal = m.mem_unified_total_bytes, ramUsed = m.mem_unified_used_bytes;
     const ramPct = has(ramTotal) && has(ramUsed) ? (ramUsed / ramTotal * 100) : null;
+    const mode = snapshot && snapshot.cluster && snapshot.cluster.mode;
+    const currentInference = id !== "dgx01" && ["independent", "pooled"].includes(mode);
+    const backend = currentInference ? inferenceBackends(snapshot)[mode === "pooled" ? "pool" : id] : null;
     const quicks = document.createElement("div"); quicks.className = "node-quick";
     quicks.append(
       quick("cpu", pct(m.cpu_percent)),
       quick("gpu", pct(m.gpu_percent)),
       quick("ram", has(ramPct) ? number(ramPct, 0) + "%" : "—"),
       quick("gpu mem", pct(m.gpu_memory_percent)),
-      quick("ollama models", has(m.ollama_models_resident) ? number(m.ollama_models_resident, 0) + " resident" : (m.ollama_up === 1 ? "up" : "down")),
+      quick(currentInference ? "inference" : "ollama models", currentInference
+        ? backend.alias + (snapshot.cluster.transitioning ? " · transitioning" : backend.ready ? " · ready" : " · unavailable")
+        : has(m.ollama_models_resident) ? number(m.ollama_models_resident, 0) + " resident" : (m.ollama_up === 1 ? "up" : "down")),
       quick("load (1m)", has(m.load_1) ? number(m.load_1, 1) : "—"),
     );
     card.append(quicks);

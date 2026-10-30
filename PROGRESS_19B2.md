@@ -44,6 +44,20 @@ collectors/run_collector.py, units. Schemas were re-verified from source:
     cache{has_snapshot,fresh,fresh_window_seconds,age_seconds},
     collection_errors{collect,service,history,prune},history}
 
+## Representation update — 30 October 2026
+
+The controller now reports independent or pooled inference; the dashboard
+banner, worker cards, and mode timeline support both. Backend readiness uses
+observed model ids, with both ranks required for the pool. Legacy split/heavy
+history is preserved. The Python service collector reuses controller status
+for these modes; its change activates on the next dashboard service start.
+No service restart or cluster-mode transition was performed during review.
+
+Validation: 327 Python tests and 29 subtests pass; one explicitly live
+split-mode check is skipped by default. Frontend smoke scenarios cover split,
+heavy, independent, pooled, incorrect model identity, and a missing pool rank.
+The 21 October checkpoint below predates the inference architecture change.
+
 ## Current verification — 21 October 2026
 
 Read-only checks confirm the operator steps below have been completed:

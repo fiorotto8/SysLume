@@ -64,10 +64,10 @@ window.SysClusterHistory = (() => {
 
   // --- mode timeline (fixed 24h window; authoritative cluster-model mode)
   const TL_HOURS = 24;
-  const MODE_SHORT = {"split": "split", "heavy:qwen": "heavy·qwen", "heavy:deepseek": "heavy·deepseek", "stop": "stop", "unknown": "unknown"};
+  const MODE_SHORT = {"independent": "independent", "pooled": "pooled·large", "heavy-qwen": "heavy·qwen", "heavy-deepseek": "heavy·deepseek", "split": "split", "heavy:qwen": "heavy·qwen", "heavy:deepseek": "heavy·deepseek", "stop": "stop", "unknown": "unknown"};
   function modeCls(mode) {
     if (mode === "heavy:qwen" || mode === "heavy:deepseek") return mode.replace("heavy:", "heavy-");
-    return ["split", "stop", "unknown", "degraded", "unreachable", "transitioning"].includes(mode) ? mode : "unknown";
+    return ["independent", "pooled", "heavy-qwen", "heavy-deepseek", "split", "stop", "unknown", "degraded", "unreachable", "transitioning"].includes(mode) ? mode : "unknown";
   }
   async function loadTimeline() {
     const el = byId("timeline");

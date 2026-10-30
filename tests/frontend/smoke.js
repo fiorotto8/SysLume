@@ -170,10 +170,43 @@ async function testHeavy() {
   console.log("PASS heavy-mode scenario");
 }
 
+async function testCurrentModes() {
+  const ts = 1_760_001_000;
+  for (const [mode, fixture] of [["independent", fx.independentCurrent], ["pooled", fx.pooledCurrent]]) {
+    const {doc} = await runScenario(mode, fixture(ts), ts + 2);
+    const banner = el(doc, "cluster-banner");
+    const txt = subtreeText(banner);
+    assert(txt.includes("Inference backends"), mode + " shows current backends");
+    assert(!txt.includes("vLLM · heavy"), mode + " hides obsolete heavy status");
+    const chip = findDescendants(banner, n => hasClass(n, "mode-chip"))[0];
+    assert(hasClass(chip, mode), mode + " styled correctly");
+    const rows = findDescendants(banner, n => hasClass(n, "status-line"));
+    const aliasReady = alias => rows.some(n => subtreeText(n).includes(alias) && subtreeText(n).includes("ready"));
+    assert(aliasReady(mode === "pooled" ? "large" : "medium-abliterated"), mode + " alias ready");
+    if (mode === "independent") assert(aliasReady("medium"), "DGX03 medium ready");
+    if (mode === "pooled") assert(txt.includes("both present"), "pool rank readiness shown");
+    assert(subtreeText(el(doc, "node-grid")).includes(mode === "pooled" ? "large · ready" : "medium · ready"), "node cards reflect backend");
+    const segs = findDescendants(el(doc, "timeline"), n => hasClass(n, "tl-seg"));
+    assert(segs.some(n => hasClass(n, "independent")) && segs.some(n => hasClass(n, "pooled")), "new timeline styles");
+    console.log("PASS " + mode + " scenario");
+  }
+  const bad = fx.independentCurrent(ts);
+  bad.snapshot.cluster.raw.heavy_api.models = ["wrong-model"];
+  const {doc} = await runScenario("wrong-identity", bad, ts + 2);
+  const rows = findDescendants(el(doc, "cluster-banner"), n => hasClass(n, "status-line"));
+  assert(rows.some(n => subtreeText(n).includes("medium-abliterated") && subtreeText(n).includes("unavailable")), "wrong identity is unavailable despite health 200");
+  const pool = fx.pooledCurrent(ts);
+  pool.snapshot.cluster.raw.pooled.both_ranks_present = false;
+  const p = await runScenario("missing-rank", pool, ts + 2);
+  assert(subtreeText(el(p.doc, "cluster-banner")).includes("not verified"), "missing pool rank rejected");
+  console.log("PASS wrong-identity and missing-rank scenarios");
+}
+
 (async () => {
   try {
     await testSplit();
     await testHeavy();
+    await testCurrentModes();
     console.log("\nALL FRONTEND SMOKE TESTS PASSED");
     process.exit(0);
   } catch (err) {

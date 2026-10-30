@@ -30,7 +30,7 @@
       receive(adapt(current));
       const snap = current.snapshot;
       SysClusterRender.renderBanner(snap && snap.cluster, current.service, snap);
-      SysClusterRender.renderNodes(snap && snap.nodes);
+      SysClusterRender.renderNodes(snap && snap.nodes, snap);
       SysClusterRender.renderWarnings(snap && snap.warnings);
       const sub = byId("cluster-subtitle");
       if (sub) sub.textContent = current.available

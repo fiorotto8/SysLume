@@ -92,15 +92,39 @@ function heavyCurrent(ts) {
     vllm_prompt_tokens_total: 5e6, vllm_generation_tokens_total: 2e6});
   return cur;
 }
+function independentCurrent(ts) {
+  const cur = splitCurrent(ts);
+  cur.snapshot.cluster.mode = "independent";
+  cur.snapshot.cluster.raw = {mode: "independent", heavy_api: {models: ["qwen-trial117"]},
+    independent_vllm: {
+      dgx02: {health: "200", model: "qwen-trial117"},
+      dgx03: {health: "200", model: "GLM-5.3-Flash-EXL3-2.05,", model_expected: "GLM-5.3-Flash-EXL3-2.05"}},
+    pooled: {health: "000", models: [], model_expected: "DeepSeek-V4.1-Flash-1017", both_ranks_present: false}};
+  cur.service.vllm_status = "error"; // legacy backend must not drive the new panel
+  return cur;
+}
+function pooledCurrent(ts) {
+  const cur = independentCurrent(ts);
+  cur.snapshot.cluster.mode = "pooled";
+  const raw = cur.snapshot.cluster.raw;
+  raw.mode = "pooled";
+  raw.heavy_api.models = [];
+  raw.independent_vllm.dgx02.health = "000";
+  raw.independent_vllm.dgx03.health = "000";
+  raw.independent_vllm.dgx03.model = "";
+  raw.pooled = {health: "200", models: ["DeepSeek-V4.1-Flash-1017"],
+    model_expected: "DeepSeek-V4.1-Flash-1017", both_ranks_present: true};
+  return cur;
+}
 function clusterHistorySeries() {
   // 288 five-minute buckets over 24h: split -> heavy -> split, one gap.
   const n = 288, mode = [], healthy = [], transitioning = [], controller_ok = [], ts0 = 1_760_000_000, step = 300;
   for (let i = 0; i < n; i++) {
-    const m = i < 60 ? "split" : i < 100 ? "heavy:qwen" : i < 120 ? null : "split";
+    const m = i < 60 ? "split" : i < 100 ? "heavy:qwen" : i < 120 ? null : i < 160 ? "independent" : i < 210 ? "pooled" : "split";
     mode.push(m); healthy.push(m ? 1 : null); transitioning.push(i === 60 ? 1 : 0);
     controller_ok.push(1);
   }
   return {mode, healthy, transitioning, controller_ok};
 }
-module.exports = {splitCurrent, heavyCurrent, clusterHistorySeries, nodeSample,
+module.exports = {splitCurrent, heavyCurrent, independentCurrent, pooledCurrent, clusterHistorySeries, nodeSample,
   serviceRow: () => ({}), timelineRange: (end) => ({start: end - 86400, end, bucket_seconds: 300})};

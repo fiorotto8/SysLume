@@ -183,6 +183,19 @@ suite below also covers the collectors, aggregator, HTTP API, and history.
 The central service exposes `/healthz` and `/api/cluster/current` for live
 verification. Heavy-mode frontend tests use fixtures and do not start models.
 
+The cluster view supports `independent` (two medium backends) and `pooled`
+(one large model across both workers), alongside historical split/heavy data.
+Readiness comes from the controller's endpoint/model observations; pooled
+readiness also requires both ranks. Queue, KV, and token counters remain
+unknown when unavailable. For these modes the service collector reuses the
+controller snapshot instead of probing the retired heavy-vLLM endpoint.
+Python collector changes take effect when the dashboard service next starts;
+static display updates are served directly from the configured source tree.
+
+Normal tests are offline. The deployment-dependent split-mode check runs only
+with `SYSLUME_LIVE_SPLIT_TEST=1` and requires the live cluster to be in split
+mode; do not enable it for an independent or pooled deployment.
+
 ## Test and contribute
 
 Tests need no configuration, NVIDIA GPU, or Tailscale connection. They use temporary

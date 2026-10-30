@@ -3,7 +3,9 @@
 Complements the per-node telemetry of :mod:`cluster.aggregator` with two
 service components, collected independently so each can fail on its own:
 
-* **vLLM (DGX02 only)** -- the heavy-inference API at the fixed endpoint
+* **Inference** -- independent/pooled modes reuse the controller's endpoint,
+  model-identity and rank observations, without additional network probes.
+  Legacy heavy modes use the heavy-inference API at the fixed endpoint
   ``http://192.168.0.2:8000``.  Collected with the validated
   :class:`collectors.heavy_metrics.VllmReader` (read-only ``/health``,
   ``/v1/models``, ``/metrics``; never an inference call).  The expected
@@ -315,6 +317,55 @@ def _vllm_component(mode, reader, now, stale_threshold_seconds):
     return comp
 
 
+def _controller_inference_component(mode, model_state, now):
+    """Reuse the controller's endpoint observations; never issue inference.
+
+    Independent and TensorFold runtimes are not the retired heavy-vLLM
+    service. Their endpoint health and model identities are already probed
+    by the controller. Queue/KV/token counters are unavailable here.
+    """
+    cluster = model_state.get("cluster", {}) if isinstance(model_state, dict) else {}
+    raw = cluster.get("raw", {}) if cluster else model_state
+    raw = raw if isinstance(raw, dict) else {}
+    endpoints = []
+    if mode == "independent":
+        independent = raw.get("independent_vllm") or {}
+        for node in ("dgx02", "dgx03"):
+            block = independent.get(node) or {}
+            expected = block.get("model_expected")
+            if node == "dgx02":
+                expected = expected or block.get("model")
+            models = block.get("models")
+            if not isinstance(models, list):
+                models = ((raw.get("heavy_api") or {}).get("models", [])
+                          if node == "dgx02" else
+                          [m for m in (block.get("model") or "").split(",") if m])
+            models = models if isinstance(models, list) else []
+            endpoints.append((block.get("health"), models, expected, True))
+    else:
+        block = raw.get("pooled") or {}
+        endpoints.append((block.get("health"), block.get("models") or [],
+                          block.get("model_expected"),
+                          block.get("both_ranks_present") is True))
+    observed = all(health is not None and expected for health, _, expected, _ in endpoints)
+    ready = observed and all(health == "200" and expected in models and ranks
+                             for health, models, expected, ranks in endpoints)
+    transitioning = raw.get("transitioning") is True or cluster.get("transitioning") is True
+    models = [m for _, names, _, _ in endpoints for m in names if isinstance(m, str)]
+    status = "starting" if transitioning else "ok" if ready else "unreachable" if observed else "unknown"
+    return {
+        "status": status, "expected_mode": mode, "expected_model_id": None,
+        "served_model": " + ".join(models) or None,
+        "model_identity": "verified" if ready else "unverifiable",
+        "health": None if transitioning or not observed else bool(ready),
+        "metrics": {"vllm_up": None if transitioning or not observed else int(ready)},
+        "available": bool(observed), "stale": not observed, "sample_ts": now,
+        "error": None if ready or transitioning else "controller endpoints not ready or unverifiable",
+        "details": {"source": "cluster-model", "warnings": [],
+                    "metrics_status": "queue/KV/token counters not collected"},
+    }
+
+
 # --- public entry point ----------------------------------------------------
 
 def collect_service_metrics(model_state=None, vllm_reader=None,
@@ -323,14 +374,15 @@ def collect_service_metrics(model_state=None, vllm_reader=None,
                             controller=None, clock=None,
                             vllm_timeout_seconds=DEFAULT_VLLM_TIMEOUT_SECONDS,
                             stale_threshold_seconds=DEFAULT_STALE_THRESHOLD_SECONDS):
-    """One read-only service-level sample: heavy vLLM + inference gateway.
+    """One read-only service-level sample: inference + inference gateway.
 
     ``model_state`` should be the cluster snapshot (or raw cluster-model
     status) the aggregator already read, so the authoritative mode is never
     re-read; when it is omitted the fixed read-only
     ``cluster-model status --json`` command is run once.  ``vllm_reader``
-    may be injected (tests); otherwise a fresh :class:`VllmReader` on the
-    fixed DGX02 endpoint is used.  Both components fail independently.
+    may be injected for legacy modes (tests). Independent/pooled modes reuse
+    the supplied controller observations; other modes use a VllmReader on
+    the fixed DGX02 endpoint. Both components fail independently.
     The result is JSON-serializable; missing values are ``null``.
     """
     if clock is None:
@@ -360,13 +412,16 @@ def collect_service_metrics(model_state=None, vllm_reader=None,
                         "a mode expectation" % source)
 
     # 2) vLLM component (independent failure)
-    if vllm_reader is None:
+    if mode in ("independent", "pooled"):
+        vllm = _controller_inference_component(mode, model_state, now)
+    elif vllm_reader is None:
         reader_mode = "transition" if mode == "transitioning" else mode
         vllm_reader = VllmReader(
             base_url=vllm_base_url, timeout=vllm_timeout_seconds,
             expected_mode=reader_mode,
             expected_model_id=HEAVY_EXPECTED_MODELS.get(mode))
-    vllm = _vllm_component(mode, vllm_reader, now, stale_threshold_seconds)
+    if mode not in ("independent", "pooled"):
+        vllm = _vllm_component(mode, vllm_reader, now, stale_threshold_seconds)
     expected_model = HEAVY_EXPECTED_MODELS.get(mode)
     if vllm["available"]:
         if expected_model is not None:
@@ -379,6 +434,9 @@ def collect_service_metrics(model_state=None, vllm_reader=None,
                 warnings.append(
                     "vLLM expected for mode %s but status is %s (%s)"
                     % (mode, vllm["status"], vllm["error"] or "no detail"))
+        elif mode in ("independent", "pooled"):
+            if vllm["status"] not in ("ok", "starting"):
+                warnings.append("inference endpoints not ready for mode %s" % mode)
         elif vllm["status"] != "inactive":
             warnings.append("vLLM status %s in non-heavy mode %s (inactive expected; %s)"
                             % (vllm["status"], mode,
