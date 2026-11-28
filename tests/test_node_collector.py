@@ -170,9 +170,10 @@ class FailureIsolationTests(NodeCollectorTestCase):
                      "ollama_models_resident": None,
                      "ollama_resident_bytes": None,
                      "ollama_context_tokens_max": None}))
-        s = self.collector(readers, "dgx02").collect()
+        s = self.collector(readers, "dgx01").collect()
         # Successful observation of an offline endpoint: still a complete
-        # snapshot; the reader warning surfaces at the top level.
+        # snapshot; on DGX01, which serves with Ollama, the reader warning
+        # surfaces at the top level.
         self.assertEqual(s["status"], "ok")
         self.assertEqual(readers["system"].calls, 1)
         self.assertEqual(readers["processes"].calls, 1)
@@ -184,7 +185,25 @@ class FailureIsolationTests(NodeCollectorTestCase):
         self.assertEqual(s["metrics"]["ollama_up"], 0)
         self.assertIsNone(s["metrics"]["ollama_models_installed"])
         self.assertTrue(any("unreachable" in w for w in s["warnings"]))
-        self.assertEqual(s["node_id"], "dgx02")
+        self.assertEqual(s["node_id"], "dgx01")
+
+    def test_offline_ollama_on_a_worker_is_not_a_warning(self):
+        # DGX02/DGX03 do not run Ollama: offline is their normal state, still
+        # recorded as ollama_up = 0 but without a warning.
+        for node_id in ("dgx02", "dgx03"):
+            readers = healthy()
+            readers["ollama"] = FakeReader(ollama_sample(
+                status="unreachable", error="connection refused",
+                installed_models=None, resident_models=None,
+                metrics={"ollama_up": 0, "ollama_models_installed": None,
+                         "ollama_models_resident": None,
+                         "ollama_resident_bytes": None,
+                         "ollama_context_tokens_max": None}))
+            s = self.collector(readers, node_id).collect()
+            self.assertEqual(s["status"], "ok")
+            self.assertEqual(s["metrics"]["ollama_up"], 0)
+            self.assertFalse(any("ollama" in w for w in s["warnings"]),
+                             s["warnings"])
 
     def test_ollama_api_error_makes_node_partial(self):
         readers = healthy()

@@ -43,11 +43,17 @@ SCHEMA_VERSION = 1
 
 #: Validated per-node identity -> fixed Ollama endpoint. These are the
 #: endpoints verified against the live cluster; they are configuration,
-#: not input.
+#: not input.  ``ollama_expected`` says whether Ollama is part of the node's
+#: role: only DGX01 serves models with Ollama (qwen, gemma); DGX02 and DGX03
+#: run the pooled TensorFold model.  Every node is still probed, so an
+#: Ollama that does start on a worker shows up in its metrics.
 NODE_CONFIG = {
-    "dgx01": {"ollama_endpoint": "http://127.0.0.1:11434"},
-    "dgx02": {"ollama_endpoint": "http://192.168.0.2:11434"},
-    "dgx03": {"ollama_endpoint": "http://192.168.2.2:11434"},
+    "dgx01": {"ollama_endpoint": "http://127.0.0.1:11434",
+              "ollama_expected": True},
+    "dgx02": {"ollama_endpoint": "http://192.168.0.2:11434",
+              "ollama_expected": False},
+    "dgx03": {"ollama_endpoint": "http://192.168.2.2:11434",
+              "ollama_expected": False},
 }
 
 COMPONENTS = ("system", "ollama", "processes")
@@ -146,7 +152,10 @@ class NodeCollector:
                 return (True, False, "ollama component error: %s"
                         % str(detail)[:240])
             if status == "unreachable":
-                # A successfully-observed offline endpoint: not a failure.
+                # A successfully-observed offline endpoint: not a failure,
+                # and only worth a warning where Ollama should be running.
+                if not NODE_CONFIG[self.node_id].get("ollama_expected", True):
+                    return False, False, None
                 return (False, False, "ollama endpoint %s unreachable "
                         "(reported offline)" % self.base_url)
             if status is not None and status != "ok":
