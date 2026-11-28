@@ -14,6 +14,9 @@
 //    series:{<metric>:{mean:[], min:[], max:[], count:[]}}}
 // Optional ``def.refs`` = [{value, label}] draws dashed reference lines in
 // display units (e.g. a 16 GiB free-memory rule) and keeps them on the axis.
+// Optional ``def.colors`` = one CSS colour variable per key (default
+// --chart-1..4 in key order) and ``def.empty`` = text for a range with no
+// readings (e.g. no generation happened).
 window.SysCharts = (() => {
   const {has, number} = M;
 
@@ -22,6 +25,7 @@ window.SysCharts = (() => {
     const exponent = 10 ** Math.floor(Math.log10(value)), fraction = value / exponent;
     return (fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 2.5 ? 2.5 : fraction <= 5 ? 5 : 10) * exponent;
   }
+  function seriesColor(def, index) { return (def.colors && def.colors[index]) || `--chart-${(index % 4) + 1}`; }
   function axisNumber(v) { return v >= 1000 ? number(v, 0) : v >= 10 ? number(v, 0) : v >= 1 ? number(v, 1) : number(v, 2); }
 
   class Chart {
@@ -38,7 +42,7 @@ window.SysCharts = (() => {
       const legend = document.createElement("div"); legend.className = "legend";
       def.keys.forEach(([key, label], index) => {
         const button = document.createElement("button"); button.setAttribute("aria-pressed", "true");
-        const swatch = document.createElement("span"); swatch.style.background = `var(--chart-${index + 1})`;
+        const swatch = document.createElement("span"); swatch.style.background = `var(${seriesColor(def, index)})`;
         button.append(swatch, document.createTextNode(label));
         button.onclick = () => { this.hidden.has(key) ? this.hidden.delete(key) : this.hidden.add(key); button.classList.toggle("disabled", this.hidden.has(key)); button.setAttribute("aria-pressed", String(!this.hidden.has(key))); this.draw(); };
         legend.append(button);
@@ -101,7 +105,7 @@ window.SysCharts = (() => {
     draw() {
       const style = getComputedStyle(document.documentElement);
       const color = name => style.getPropertyValue(name).trim();
-      const palette = [1, 2, 3, 4].map(n => color(`--chart-${n}`));
+      const palette = this.def.keys.map((_, index) => color(seriesColor(this.def, index)));
       const width = this.width = Math.max(180, this.wrap.clientWidth), height = this.height = this.wrap.clientHeight;
       const ratio = window.devicePixelRatio || 1;
       if (this.canvas.width !== Math.round(width * ratio) || this.canvas.height !== Math.round(height * ratio)) {
@@ -142,7 +146,7 @@ window.SysCharts = (() => {
       }
       if (!this.data || !this.data.timestamps.length || !readings) {
         ctx.fillStyle = color("--muted"); ctx.textAlign = "center"; ctx.font = "12px system-ui, sans-serif";
-        ctx.fillText(!this.data ? "Loading measurements…" : !this.data.timestamps.length ? "No samples in this time range" : this.hidden.size === this.def.keys.length ? "All series hidden" : "No sensor readings in this time range", (left + right) / 2, (top + bottom) / 2);
+        ctx.fillText(!this.data ? "Loading measurements…" : !this.data.timestamps.length ? "No samples in this time range" : this.hidden.size === this.def.keys.length ? "All series hidden" : (this.def.empty || "No sensor readings in this time range"), (left + right) / 2, (top + bottom) / 2);
         this.tooltip.hidden = true; return;
       }
       const times = this.data.timestamps;

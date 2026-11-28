@@ -31,7 +31,7 @@ window.SysClusterHistory = (() => {
   // Compare view: one metric per chart, one line per node, same colour per
   // node everywhere (DGX01 = chart-1, DGX02 = chart-2, DGX03 = chart-3).
   const NODES = [["dgx01", "DGX01"], ["dgx02", "DGX02"], ["dgx03", "DGX03"]];
-  const COMPARE_GROUPS = [
+  const NODE_COMPARE = [
     {metric: "gpu_percent", title: "GPU utilization", unit: "%", max: 100, wide: true},
     {metric: "cpu_percent", title: "CPU utilization", unit: "%", max: 100},
     {metric: "ram_available_bytes", title: "Free memory", unit: "GiB", factor: 1073741824,
@@ -43,7 +43,19 @@ window.SysClusterHistory = (() => {
     {metric: "load_1", title: "Load average (1 min)", unit: "runnable / waiting"},
     {metric: "swap_used_bytes", title: "Swap used", unit: "GiB", factor: 1073741824},
   ].map(g => Object.assign({}, g, {keys: NODES}));
-  const COMPARE_METRICS = COMPARE_GROUPS.map(g => g.metric).join(",");
+  // Per-model token throughput from /api/history/service: one colour per
+  // model (qwen keeps DGX01's colour, glm DGX02's, gemma its own).
+  const MODELS = [["qwen", "qwen · DGX01", "--chart-1"], ["gemma", "gemma · DGX01", "--chart-4"],
+    ["glm", "glm · DGX02+03", "--chart-2"]];
+  const MODEL_GROUPS = [
+    {source: "service", title: "Generation speed", unit: "tok/s", empty: "No generation in this time range",
+     keys: MODELS.map(m => [`tps_${m[0]}_decode`, m[1]]), colors: MODELS.map(m => m[2])},
+    {source: "service", title: "Prefill speed", unit: "tok/s", empty: "No prompt processing in this time range",
+     keys: MODELS.map(m => [`tps_${m[0]}_prefill`, m[1]]), colors: MODELS.map(m => m[2])},
+  ];
+  const COMPARE_GROUPS = [NODE_COMPARE[0], ...MODEL_GROUPS, ...NODE_COMPARE.slice(1)];
+  const COMPARE_METRICS = NODE_COMPARE.map(g => g.metric).join(",");
+  const SERVICE_METRICS = MODEL_GROUPS.reduce((a, g) => a.concat(g.keys.map(k => k[0])), []).join(",");
   const NODE_LIST = NODES.map(n => n[0]).join(",");
 
   // Merge one metric of every node into the single-node data shape the Chart
@@ -89,11 +101,18 @@ window.SysClusterHistory = (() => {
     const my = controller;
     try {
       const nodes = compare() ? NODE_LIST : histNode, metrics = compare() ? COMPARE_METRICS : METRICS;
-      const data = await get(`/api/history/node?nodes=${nodes}&metrics=${metrics}&start=${range.from}&end=${range.to}&points=1000`, my.signal);
+      const nodeReq = get(`/api/history/node?nodes=${nodes}&metrics=${metrics}&start=${range.from}&end=${range.to}&points=1000`, my.signal);
+      // Throughput charts are optional: a failed service query leaves them empty.
+      const svcReq = compare()
+        ? get(`/api/history/service?metrics=${SERVICE_METRICS}&start=${range.from}&end=${range.to}&points=1000`, my.signal)
+            .catch(error => { if (error.name === "AbortError") throw error; return null; })
+        : Promise.resolve(null);
+      const [data, svc] = await Promise.all([nodeReq, svcReq]);
       if (my !== controller) return;
       let summary;
       if (compare()) {
-        const merged = charts.map(c => mergeNodes(data, c.def.metric));
+        const none = {timestamps: [], sample_counts: [], series: {}, sample_count: 0};
+        const merged = charts.map(c => c.def.source === "service" ? (svc || none) : mergeNodes(data, c.def.metric));
         charts.forEach((c, i) => c.setData(merged[i]));
         summary = merged[0] || {sample_count: 0, sample_counts: []};
         summary.bucket_seconds = data.bucket_seconds;
@@ -249,5 +268,5 @@ window.SysClusterHistory = (() => {
     }, 15000);
     return {range};
   }
-  return {init, GROUPS, COMPARE_GROUPS, mergeNodes};
+  return {init, GROUPS, COMPARE_GROUPS, MODEL_GROUPS, mergeNodes};
 })();

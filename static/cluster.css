@@ -95,8 +95,26 @@ table.model-table th.num { text-align: right; }
 .tl-time { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
 .tl-from, .tl-to { font-weight: 650; }
 
+/* Model throughput tiles (one per model, colour = its chart line) */
+.tp-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.tp-tile { background: var(--secondary); border: 1px solid var(--line); border-radius: 12px; padding: 14px 15px; min-width: 0; }
+.tp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tp-name { font-size: 15px; font-weight: 720; letter-spacing: -.3px; display: flex; align-items: center; gap: 8px; }
+.tp-name::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: var(--muted); flex-shrink: 0; }
+.tp-tile[data-model="qwen"] .tp-name::before { background: var(--chart-1); }
+.tp-tile[data-model="gemma"] .tp-name::before { background: var(--chart-4); }
+.tp-tile[data-model="glm"] .tp-name::before { background: var(--chart-2); }
+.tp-where { font-size: 10px; color: var(--muted); margin: 2px 0 10px; }
+.tp-main { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.tp-main b { font-size: 28px; font-weight: 720; letter-spacing: -.6px; font-variant-numeric: tabular-nums; color: var(--ink); }
+.tp-main.last b { color: var(--muted); }
+.tp-main span { font-size: 11px; color: var(--muted); }
+.tp-sub { margin-top: 8px; font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.tp-sub b { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 650; }
+
 @media (max-width: 1050px) {
   .banner-grid { grid-template-columns: 1fr; }
+  .tp-grid { grid-template-columns: 1fr; }
   .subpanels { grid-template-columns: 1fr; }
   .node-grid { grid-template-columns: 1fr; }
 }

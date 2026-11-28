@@ -29,6 +29,13 @@ window.SysClusterRender = (() => {
   function clock(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString() : "—"; }
   // Stored 0/1 service flags arrive as numbers (1.0 / 0.0); live ones as booleans.
   function flag(v) { return v === true || v === 1 ? true : v === false || v === 0 ? false : null; }
+  function tps(v) { return has(v) ? number(v, v >= 100 ? 0 : 1) : "—"; }
+  function ago(ts, now) {
+    if (!has(ts)) return "";
+    const d = Math.max(0, (now || Date.now() / 1000) - ts);
+    return d < 90 ? "just now" : d < 5400 ? `${Math.round(d / 60)} min ago`
+      : d < 172800 ? `${Math.round(d / 3600)} h ago` : date(ts);
+  }
   function uptime(v) {
     if (!has(v)) return "—";
     const d = Math.floor(v / 86400), h = Math.floor((v % 86400) / 3600), m = Math.floor((v % 3600) / 60);
@@ -259,15 +266,15 @@ window.SysClusterRender = (() => {
     return wrap;
   }
 
-  function renderNodes(nodes, snapshot) {
+  function renderNodes(nodes, snapshot, throughput) {
     const grid = byId("node-grid");
     if (!grid) return;
     if (!nodes) { grid.innerHTML = '<p class="empty">Waiting for node telemetry…</p>'; return; }
     grid.innerHTML = "";
-    NODE_IDS.forEach(id => grid.append(nodeCard(id, (nodes && nodes[id]) || null, snapshot)));
+    NODE_IDS.forEach(id => grid.append(nodeCard(id, (nodes && nodes[id]) || null, snapshot, throughput)));
   }
 
-  function nodeCard(id, entry, snapshot) {
+  function nodeCard(id, entry, snapshot, throughput) {
     const card = document.createElement("article"); card.className = "node-card";
     const state = entry ? entry.state : "unknown";
     card.dataset.state = STATE_BADGE[state] || "unknown";
@@ -299,10 +306,15 @@ window.SysClusterRender = (() => {
     const backend = currentInference ? inferenceBackends(snapshot)[mode === "pooled" ? "pool" : id] : null;
     card.append(perfBars(m));
     const quicks = document.createElement("div"); quicks.className = "node-quick";
+    const speed = alias => {
+      const t = throughput && throughput.models && throughput.models[alias];
+      return t && has(t.decode_tps) ? ` ${tps(t.decode_tps)} tok/s` : "";
+    };
     const serving = id === "dgx01"
-      ? lightModels(snapshot).map(l => `${l.alias}${l.state === "resident" ? "" : " (" + l.state + ")"}`).join(" · ")
+      ? lightModels(snapshot).map(l => `${l.alias}${l.state === "resident" ? "" : " (" + l.state + ")"}${speed(l.alias)}`).join(" · ")
       : currentInference
         ? backend.alias + (snapshot.cluster.transitioning ? " · transitioning" : backend.ready ? " · ready" : " · unavailable")
+          + (mode === "pooled" && speed("glm") ? " ·" + speed("glm") : "")
         : "idle";
     quicks.append(
       quick("serving", serving),
@@ -398,6 +410,57 @@ window.SysClusterRender = (() => {
     return det;
   }
 
+  // --- per-model token throughput (sampler window from /api/cluster/current)
+  // Speeds are tokens per second while the model was generating (or reading
+  // the prompt) in the last 15 s window; idle models show their last speed.
+  const MODEL_INFO = [
+    {alias: "qwen", where: "DGX01 · Ollama"},
+    {alias: "gemma", where: "DGX01 · Ollama"},
+    {alias: "glm", where: "DGX02 + DGX03 · TensorFold"},
+  ];
+  const TP_STATE = {busy: ["online", "busy"], idle: ["unknown", "idle"], unloaded: ["stale", "not loaded"],
+    unreachable: ["error", "unreachable"], unknown: ["unknown", "—"]};
+  function modelTile(info, m, now) {
+    const tile = document.createElement("article"); tile.className = "tp-tile"; tile.dataset.model = info.alias;
+    const head = document.createElement("div"); head.className = "tp-head";
+    const name = document.createElement("span"); name.className = "tp-name"; name.textContent = info.alias;
+    const [cls, label] = TP_STATE[m.state] || TP_STATE.unknown;
+    const badge = document.createElement("span"); badge.className = "state " + cls; badge.textContent = label;
+    head.append(name, badge);
+    const where = document.createElement("div"); where.className = "tp-where"; where.textContent = info.where;
+
+    const live = has(m.decode_tps);
+    const main = document.createElement("div"); main.className = "tp-main" + (live ? "" : " last");
+    const big = document.createElement("b"); const cap = document.createElement("span");
+    if (live) { big.textContent = tps(m.decode_tps); cap.textContent = "tok/s generating"; }
+    else if (m.state === "busy" && has(m.prefill_tps)) { big.textContent = "—"; cap.textContent = "reading the prompt"; }
+    else if (has(m.last_decode_tps)) { big.textContent = tps(m.last_decode_tps); cap.textContent = `tok/s · last, ${ago(m.last_decode_ts, now)}`; }
+    else { big.textContent = "—"; cap.textContent = "no generation measured yet"; }
+    main.append(big, cap);
+
+    const sub = document.createElement("div"); sub.className = "tp-sub";
+    const item = (labelText, value) => {
+      const s = document.createElement("span"); s.append(document.createTextNode(labelText + " "));
+      const b = document.createElement("b"); b.textContent = value; s.append(b); return s;
+    };
+    const prefill = has(m.prefill_tps) ? `${tps(m.prefill_tps)} tok/s`
+      : has(m.last_prefill_tps) ? `${tps(m.last_prefill_tps)} tok/s (last)` : "—";
+    sub.append(item("prefill", prefill), item("generated (15 s)", has(m.tokens_out) ? number(m.tokens_out, 0) : "—"));
+    tile.append(head, where, main, sub);
+    return tile;
+  }
+  function renderThroughput(throughput) {
+    const el = byId("throughput");
+    if (!el) return;
+    const models = throughput && throughput.models;
+    el.innerHTML = "";
+    if (!models) {
+      el.append(Object.assign(document.createElement("p"), {className: "empty", textContent: "Waiting for the throughput sampler…"}));
+      return;
+    }
+    MODEL_INFO.forEach(info => { if (models[info.alias]) el.append(modelTile(info, models[info.alias], throughput.ts)); });
+  }
+
   // --- warnings panel -----------------------------------------------------
   function renderWarnings(warnings) {
     const list = (Array.isArray(warnings) ? warnings : []);
@@ -412,7 +475,7 @@ window.SysClusterRender = (() => {
   }
 
   return {
-    renderBanner, renderNodes, renderWarnings,
-    NODE_IDS, NODE_LABEL, NODE_ROLE, MODE_LABEL,
+    renderBanner, renderNodes, renderWarnings, renderThroughput,
+    NODE_IDS, NODE_LABEL, NODE_ROLE, MODE_LABEL, MODEL_INFO,
   };
 })();

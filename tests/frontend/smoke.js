@@ -13,7 +13,7 @@ const FILES = ["common.js", "charts.js", "cluster-render.js", "cluster-history.j
 const IDS = ["connection-status", "last-read", "notice", "cluster-eyebrow", "cluster-subtitle",
   "cluster-banner", "warn-panel", "node-grid", "hist-summary", "hist-node", "preset",
   "live", "reset", "range-label", "charts", "timeline", "theme-toggle", "theme-label",
-  "host-name", "machine-model"];
+  "host-name", "machine-model", "throughput"];
 
 function nodeHistoryFixture(end, bucket) {
   const METRIC_KEYS = ["cpu_percent","cpu_iowait_percent","gpu_percent","gpu_memory_percent",
@@ -40,6 +40,19 @@ function nodeHistoryFixture(end, bucket) {
       dgx02: {timestamps: ts, sample_counts: ts.map(() => 2), sample_count: n * 2, bucket_seconds: bucket, series},
       dgx03: {timestamps: ts, sample_counts: ts.map(() => 2), sample_count: n * 2, bucket_seconds: bucket, series}}};
 }
+function serviceHistoryFixture(end, bucket) {
+  // Sparse per-model speeds: a model only has a value while it worked.
+  const n = 30, start = end - n * bucket, ts = [], series = {};
+  for (let i = 0; i < n; i++) ts.push(start + i * bucket);
+  ["qwen", "gemma", "glm"].forEach((alias, k) => ["decode", "prefill"].forEach(phase => {
+    const base = phase === "decode" ? 10 + 12 * k : 400 + 450 * k;
+    const mean = ts.map((_, i) => (i + k) % 3 ? null : base * (1 + 0.05 * Math.sin(i)));
+    series[`tps_${alias}_${phase}`] = {mean, min: mean.map(v => v && v * 0.9), max: mean.map(v => v && v * 1.1),
+      count: mean.map(v => v ? 4 : 0)};
+  }));
+  return {start, end, bucket_seconds: bucket, timestamps: ts, sample_counts: ts.map(() => 20),
+    sample_count: n * 20, series};
+}
 function clusterHistoryFixture(end) {
   const bucket = 300, n = 288, start = end - n * bucket, s = fx.clusterHistorySeries();
   const timestamps = []; for (let i = 0; i < n; i++) timestamps.push(start + i * bucket);
@@ -64,8 +77,12 @@ function boot(currentFixture, endTs, histNode) {
 
   const nodeHist = nodeHistoryFixture(endTs, 300);
   const clusterHist = clusterHistoryFixture(endTs);
+  const serviceHist = serviceHistoryFixture(endTs, 300);
+  global._fetched = [];
   const fetchHandler = (url) => {
     const u = String(url);
+    global._fetched.push(u);
+    if (u.startsWith("/api/history/service")) return {ok: true, status: 200, json: async () => serviceHist};
     if (u.startsWith("/api/cluster/current")) return {ok: true, status: 200, json: async () => currentFixture};
     if (u.startsWith("/api/history/node")) return {ok: true, status: 200, json: async () => nodeHist};
     if (u.startsWith("/api/history/cluster")) return {ok: true, status: 200, json: async () => clusterHist};
@@ -121,6 +138,7 @@ async function testSplit() {
   assert(subtreeText(banner).includes("1,240"), "gateway shows 1,240 requests");
   const gwStatus = findDescendants(banner, n => hasClass(n, "status-line") && /^\s*status/.test(subtreeText(n)) && subtreeText(n).includes("up"));
   assert(gwStatus.length === 1, "gateway status line reads up for stored 1/0 flags");
+  assert(/Waiting for the throughput sampler/.test(subtreeText(el(doc, "throughput"))), "throughput panel waits without a sampler window");
 
   const grid = el(doc, "node-grid");
   assert(grid, "node-grid exists");
@@ -213,13 +231,34 @@ async function testCompareAndBars() {
   const comp = cur.snapshot.nodes.dgx01.sample.components.ollama;
   comp.models["qwen3.8-orca:q8-qwen38"] = {installed: true, resident: true, disk_size_bytes: 29e9};
   comp.models["gemma4-31b-heretic:q8"] = {installed: true, resident: false, disk_size_bytes: 33e9};
+  cur.throughput = {ts, seconds: 15, error: null, models: {
+    qwen: {state: "busy", active: true, decode_tps: 14.7, prefill_tps: 850.2, tokens_out: 210,
+           last_decode_tps: 14.7, last_decode_ts: ts, last_prefill_tps: 850.2, last_prefill_ts: ts},
+    gemma: {state: "idle", active: false, decode_tps: null, prefill_tps: null, tokens_out: 0,
+            last_decode_tps: 6.4, last_decode_ts: ts - 600, last_prefill_tps: 361.1, last_prefill_ts: ts - 600},
+    glm: {state: "busy", active: true, decode_tps: 36.0, prefill_tps: null, tokens_out: 540,
+          last_decode_tps: 36.0, last_decode_ts: ts, last_prefill_tps: 1332.1, last_prefill_ts: ts - 30}}};
   const {doc} = await runScenario("compare", cur, ts + 2, "all");
 
   const chartPanels = findDescendants(el(doc, "charts"), n => n.nodeType === 1 && hasClass(n, "chart-panel"));
-  assert(chartPanels.length === 9, "compare view renders 9 per-metric charts, got " + chartPanels.length);
+  assert(chartPanels.length === 11, "compare view renders 9 node + 2 model charts, got " + chartPanels.length);
   const chartText = subtreeText(el(doc, "charts"));
-  ["GPU utilization", "Free memory", "GPU power", "DGX01", "DGX02", "DGX03"].forEach(s =>
+  ["GPU utilization", "Free memory", "GPU power", "DGX01", "DGX02", "DGX03",
+   "Generation speed", "Prefill speed", "qwen · DGX01", "gemma · DGX01", "glm · DGX02+03"].forEach(s =>
     assert(chartText.includes(s), "compare charts show " + s));
+  const svcUrl = global._fetched.find(u => u.startsWith("/api/history/service"));
+  assert(svcUrl && /tps_glm_decode/.test(svcUrl) && /tps_qwen_prefill/.test(svcUrl), "model charts query the service history");
+  const genChart = SysClusterHistory.MODEL_GROUPS[0];
+  assert(genChart.colors.join() === "--chart-1,--chart-4,--chart-2", "each model keeps its own colour");
+
+  const tiles = findDescendants(el(doc, "throughput"), n => hasClass(n, "tp-tile"));
+  assert(tiles.length === 3, "one throughput tile per model, got " + tiles.length);
+  const tileText = tiles.map(t => subtreeText(t));
+  assert(tileText[0].includes("qwen") && tileText[0].includes("14.7") && tileText[0].includes("tok/s generating"), "qwen live speed: " + tileText[0]);
+  assert(/850 tok\/s/.test(tileText[0]) && tileText[0].includes("210"), "qwen prefill and tokens generated");
+  assert(tileText[1].includes("6.4") && tileText[1].includes("last, 10 min ago") && tileText[1].includes("idle"), "gemma shows its last speed: " + tileText[1]);
+  assert(findDescendants(tiles[1], n => hasClass(n, "tp-main") && hasClass(n, "last")).length === 1, "an idle model's speed is styled as past");
+  assert(/1,?332 tok\/s \(last\)/.test(tileText[2]) && tileText[2].includes("36.0"), "glm decode and last prefill: " + tileText[2]);
   assert(/across 3 nodes/.test(subtreeText(el(doc, "hist-summary"))), "summary counts samples across 3 nodes");
 
   const merged = SysClusterHistory.mergeNodes(nodeHistoryFixture(ts, 300), "gpu_percent");
@@ -232,7 +271,8 @@ async function testCompareAndBars() {
   assert(cards.every(c => findDescendants(c, n => hasClass(n, "bar-mark")).length === 1), "memory bar carries the 16 GiB marker");
   const gridText = subtreeText(grid);
   assert(/GiB free/.test(gridText), "free memory shown in GiB");
-  assert(gridText.includes("qwen · gemma (installed)"), "DGX01 card lists its light models");
+  assert(gridText.includes("qwen 14.7 tok/s · gemma (installed)"), "DGX01 card lists its light models with live speed");
+  assert(gridText.includes("glm · ready · 36.0 tok/s"), "pool cards show the glm speed");
   const banner = subtreeText(el(doc, "cluster-banner"));
   assert(banner.includes("Pooled · glm"), "pooled mode labelled glm");
   const rows = findDescendants(el(doc, "cluster-banner"), n => hasClass(n, "status-line"));
