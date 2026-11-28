@@ -49,6 +49,7 @@ from cluster.aggregator import (
 from cluster.history import ClusterHistoryStore
 from cluster.http_api import ClusterHttpApi
 from cluster.runtime import ClusterRuntime
+from cluster.throughput import build_sampler
 
 __all__ = ["ClusterApp", "build_app", "load_config", "main"]
 
@@ -113,6 +114,7 @@ def load_config(path):
         "allowed_hostnames": list(hostnames) if hostnames else None,
         "nodes": cfg.get("nodes"),
         "controller": cfg.get("controller"),
+        "throughput": cfg.get("throughput"),
     }
 
 
@@ -139,15 +141,22 @@ def _build_aggregator(cfg):
 class ClusterApp:
     """Owns the four long-lived pieces; start() / stop() only."""
 
-    def __init__(self, cfg, runtime=None, api=None, store=None):
+    def __init__(self, cfg, runtime=None, api=None, store=None,
+                 throughput=None):
         self.cfg = cfg
         self.store = store if store is not None else ClusterHistoryStore(
             cfg["database"], retention_days=cfg["retention_days"],
             sample_interval_seconds=cfg["interval_seconds"])
         self.aggregator = _build_aggregator(cfg)
+        if throughput is None and runtime is None:
+            try:
+                throughput = build_sampler(cfg.get("throughput"))
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from None
+        self.throughput = throughput
         self.runtime = runtime if runtime is not None else ClusterRuntime(
             interval_seconds=cfg["interval_seconds"], store=self.store,
-            aggregator=self.aggregator)
+            aggregator=self.aggregator, throughput=throughput)
         self.api = api if api is not None else ClusterHttpApi(
             self.runtime, store=self.store, bind_host=cfg["bind"],
             port=cfg["port"],
@@ -157,6 +166,8 @@ class ClusterApp:
 
     def start(self):
         self.port = self.api.start()
+        if self.throughput is not None:
+            self.throughput.start()
         self.runtime.start()
         return self.port
 
@@ -165,6 +176,8 @@ class ClusterApp:
         try:
             self.runtime.stop(timeout=timeout)
         finally:
+            if self.throughput is not None:
+                self.throughput.stop()
             self.api.stop()
         return stopped_api
 

@@ -204,6 +204,7 @@ class TestAppWiring(unittest.TestCase):
             self.assertTrue(health["running"])
             self.assertEqual(health["collection_errors"],
                              {"collect": None, "service": None,
+                              "throughput": None,
                               "history": None, "prune": None})
 
             code, body = self._http(port, "/api/cluster/current")

@@ -369,6 +369,7 @@ class ClusterHttpApi:
                 "reason": "no_sample_yet",
                 "snapshot": None,
                 "service": None,
+                "throughput": None,
                 "published_at": None,
                 "cycle": None,
                 "snapshot_timestamp": None,
@@ -379,6 +380,7 @@ class ClusterHttpApi:
         published_at = latest.get("published_at")
         age = (now - published_at) if published_at is not None else None
         service, service_error = self._latest_service_sample()
+        throughput_fn = getattr(self._runtime_ref(), "latest_throughput", None)
         result = {
             "status": "ok",
             "api_version": API_VERSION,
@@ -386,6 +388,7 @@ class ClusterHttpApi:
             "reason": None,
             "snapshot": snapshot,
             "service": service,
+            "throughput": throughput_fn() if callable(throughput_fn) else None,
             "published_at": published_at,
             "cycle": latest.get("cycle"),
             "snapshot_timestamp": (snapshot or {}).get("timestamp"),

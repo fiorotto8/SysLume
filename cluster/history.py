@@ -73,6 +73,7 @@ __all__ = [
     "NODE_METRIC_UNITS",
     "SERVICE_METRICS",
     "SERVICE_METRIC_UNITS",
+    "THROUGHPUT_MODELS",
 ]
 
 
@@ -153,7 +154,14 @@ SERVICE_METRICS = (
     "gw_available", "gw_stale", "gw_requests_total", "gw_errors_total",
     "gw_in_flight", "gw_since_start_seconds",
     "gw_latency_p50_ms", "gw_latency_p95_ms", "gw_latency_max_ms",
+    # Per-model token throughput (cluster.throughput, one 15 s window each)
+    "tps_qwen_decode", "tps_qwen_prefill", "tok_qwen_out",
+    "tps_gemma_decode", "tps_gemma_prefill", "tok_gemma_out",
+    "tps_glm_decode", "tps_glm_prefill", "tok_glm_out",
 )
+
+#: Model aliases with throughput columns (``tps_<alias>_decode`` ...).
+THROUGHPUT_MODELS = ("qwen", "gemma", "glm")
 
 SERVICE_METRIC_UNITS = {
     "vllm_available": "0/1", "vllm_stale": "0/1", "vllm_up": "0/1",
@@ -167,6 +175,11 @@ SERVICE_METRIC_UNITS = {
     "gw_latency_p50_ms": "ms", "gw_latency_p95_ms": "ms",
     "gw_latency_max_ms": "ms",
 }
+for _alias in THROUGHPUT_MODELS:
+    SERVICE_METRIC_UNITS["tps_%s_decode" % _alias] = "tok/s"
+    SERVICE_METRIC_UNITS["tps_%s_prefill" % _alias] = "tok/s"
+    SERVICE_METRIC_UNITS["tok_%s_out" % _alias] = "tokens"
+del _alias
 
 #: Numeric service metrics that are pure vLLM reader counters (columns
 #: ``vllm_<key>`` are filled from the reader's own metric names).
@@ -316,6 +329,14 @@ class ClusterHistoryStore:
                 "  gw_age_seconds REAL,\n"
                 "  %s\n"
                 ")" % ",\n  ".join('"%s" REAL' % m for m in SERVICE_METRICS))
+            # Service metrics added after a database was created become new
+            # NULL columns: older rows simply have no value for them.
+            existing = {row[1] for row in conn.execute(
+                "PRAGMA table_info(service_samples)")}
+            for name in SERVICE_METRICS:
+                if name not in existing:
+                    conn.execute('ALTER TABLE service_samples ADD COLUMN '
+                                 '"%s" REAL' % name)
             conn.execute("PRAGMA user_version=%d" % SCHEMA_VERSION)
 
     # -- write path ---------------------------------------------------------
@@ -479,10 +500,22 @@ class ClusterHistoryStore:
                     gateway["gw_latency_p50_ms"] = _number(latency.get("p50"))
                     gateway["gw_latency_p95_ms"] = _number(latency.get("p95"))
                     gateway["gw_latency_max_ms"] = _number(latency.get("max"))
+        throughput = {}
+        tblock = services.get("throughput")
+        models = tblock.get("models") if isinstance(tblock, dict) else None
+        for alias in THROUGHPUT_MODELS:
+            entry = models.get(alias) if isinstance(models, dict) else None
+            entry = entry if isinstance(entry, dict) else {}
+            throughput["tps_%s_decode" % alias] = _number(entry.get("decode_tps"))
+            throughput["tps_%s_prefill" % alias] = _number(entry.get("prefill_tps"))
+            throughput["tok_%s_out" % alias] = _number(entry.get("tokens_out"))
+        merged = dict(gateway)
+        merged.update(vllm)
+        merged.update(throughput)
         values = [ts] + list(vllm_extra) + [
             gateway.get("gw_ts"), gateway.get("gw_age_seconds")]
         for key in SERVICE_METRICS:
-            values.append(vllm.get(key, gateway.get(key)))
+            values.append(merged.get(key))
         return tuple(values)
 
     # -- retention ----------------------------------------------------------

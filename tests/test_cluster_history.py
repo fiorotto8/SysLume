@@ -625,6 +625,36 @@ class ServiceMetricsTests(StoreCaseBase):
         self.assertEqual(prev["series"]["vllm_available"]["mean"][-1], 0.0)
         self.assertEqual(hist["units"]["gw_latency_p95_ms"], "ms")
 
+    def test_throughput_window_stored_per_model(self):
+        services = sample_services()
+        services["throughput"] = {"ts": 9000.0, "seconds": 15.0, "models": {
+            "qwen": {"decode_tps": 14.7, "prefill_tps": 850.2,
+                     "tokens_out": 45, "state": "idle"},
+            "gemma": {"decode_tps": None, "prefill_tps": None,
+                      "tokens_out": 0, "state": "idle"},
+            "glm": {"decode_tps": 38.4, "prefill_tps": 1369.0,
+                    "tokens_out": 300, "state": "busy"}}}
+        self.store.record_snapshot(
+            self.session.cycle(all_online_payloads(8999.0), 9000.0), services)
+        # a cycle without a throughput block leaves the columns NULL
+        self.store.record_snapshot(
+            self.session.cycle(all_online_payloads(9049.0), 9050.0),
+            sample_services())
+        with closing(sqlite3.connect(str(self.store.path))) as conn:
+            rows = conn.execute(
+                "SELECT tps_qwen_decode, tps_qwen_prefill, tok_qwen_out, "
+                "tps_gemma_decode, tok_gemma_out, tps_glm_decode, "
+                "tps_glm_prefill, tok_glm_out FROM service_samples "
+                "ORDER BY ts").fetchall()
+        self.assertEqual(rows[0], (14.7, 850.2, 45.0, None, 0.0, 38.4,
+                                   1369.0, 300.0))
+        self.assertEqual(rows[1], (None,) * 8)
+        hist = self.store.service_history(["tps_glm_decode"],
+                                          9000.0, 9000.5, 10)
+        self.assertEqual(hist["series"]["tps_glm_decode"]["mean"][-1], 38.4)
+        self.assertEqual(hist["units"]["tps_glm_decode"], "tok/s")
+        self.assertEqual(SERVICE_METRIC_UNITS["tok_gemma_out"], "tokens")
+
 
 # --------------------------------------------------------------------------
 # 11: duplicate samples
@@ -773,6 +803,32 @@ class ReopenTests(StoreCaseBase):
                 self.assertEqual(
                     conn.execute("PRAGMA user_version").fetchone()[0],
                     SCHEMA_VERSION)
+        finally:
+            reopened.close()
+
+    def test_new_service_columns_added_to_an_existing_database(self):
+        """A database created before a service metric existed gains the
+        column on open; its old rows read NULL there, nothing is lost."""
+        self.record(all_online_payloads(8999.0), now=9000.0)
+        self.store.close()
+        with closing(sqlite3.connect(str(self.store.path))) as conn:
+            conn.execute("ALTER TABLE service_samples DROP COLUMN tps_glm_decode")
+            conn.execute("ALTER TABLE service_samples DROP COLUMN tok_qwen_out")
+            conn.commit()
+        reopened = ClusterHistoryStore(
+            str(self.store.path), retention_days=30.0,
+            clock=lambda: 9000.0)
+        try:
+            with closing(sqlite3.connect(str(self.store.path))) as conn:
+                cols = {row[1] for row in conn.execute(
+                    "PRAGMA table_info(service_samples)")}
+                self.assertTrue(set(SERVICE_METRICS) <= cols)
+                self.assertEqual(conn.execute(
+                    "SELECT gw_requests_total, tps_glm_decode, tok_qwen_out "
+                    "FROM service_samples").fetchall(), [(1200.0, None, None)])
+            hist = reopened.service_history(["tps_glm_decode"],
+                                            9000.0, 9000.5, 10)
+            self.assertEqual(hist["series"]["tps_glm_decode"]["count"][-1], 0)
         finally:
             reopened.close()
 

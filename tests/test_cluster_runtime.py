@@ -260,10 +260,55 @@ class TestSingleCycle(RuntimeTest):
         self.assertEqual(status["cycles"], 1)
         self.assertEqual(status["last_errors"],
                          {"collect": None, "service": None,
+                          "throughput": None,
                           "history": None, "prune": None})
         self.assertIsNotNone(store._last_maintenance)
         self.assertEqual(status["history"]["tables"]["cluster_samples"]
                          ["rows"], 1)
+
+
+class FakeThroughput:
+    """window() returns one fixed per-model window, or raises."""
+
+    def __init__(self, exc=None):
+        self.calls = 0
+        self.exc = exc
+
+    def window(self):
+        self.calls += 1
+        if self.exc is not None:
+            raise self.exc
+        return {"ts": NOW, "seconds": 15.0, "error": None, "models": {
+            "glm": {"decode_tps": 38.4, "prefill_tps": None,
+                    "tokens_out": 300, "state": "busy"}}}
+
+
+class TestThroughput(RuntimeTest):
+    def test_window_is_stored_and_published(self):
+        tp = FakeThroughput()
+        rt = self.make_runtime(
+            store=self.new_store(), throughput=tp,
+            aggregator=FakeAggregator(snapshot=make_snapshot(self.clock())))
+        status = rt._run_cycle()
+        self.assertEqual(tp.calls, 1)
+        self.assertEqual(self.rows("service_samples", tps_glm_decode=1,
+                                   tok_glm_out=1, gw_requests_total=1),
+                         [(38.4, 300.0, 10.0)])
+        self.assertEqual(
+            rt.latest_throughput()["models"]["glm"]["decode_tps"], 38.4)
+        self.assertIsNone(status["last_errors"]["throughput"])
+
+    def test_throughput_failure_is_isolated(self):
+        rt = self.make_runtime(
+            store=self.new_store(),
+            throughput=FakeThroughput(exc=RuntimeError("sampler broke")),
+            aggregator=FakeAggregator(snapshot=make_snapshot(self.clock())))
+        status = rt._run_cycle()
+        self.assertIn("sampler broke", status["last_errors"]["throughput"])
+        self.assertEqual(self.rows("service_samples", gw_requests_total=1,
+                                   tps_glm_decode=1), [(10.0, None)])
+        self.assertIsNone(rt.latest_throughput())
+        self.assertEqual(rt.latest()["cycle"], 1)
 
 
 class TestPersistence(RuntimeTest):

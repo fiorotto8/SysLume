@@ -96,6 +96,12 @@ class ClusterRuntime:
         ``callable(seconds)`` used to wait between cycles (default the stop
         event's ``wait``, which returns early on shutdown).  Injectable so
         tests can advance a fake clock instead of blocking.
+    throughput:
+        Optional object with ``window()`` (a
+        :class:`cluster.throughput.ThroughputSampler`).  Each cycle takes one
+        window, stores it with the service sample (``services["throughput"]``)
+        and publishes it next to the snapshot.  The runtime does not start
+        or stop it.
     """
 
     def __init__(self,
@@ -108,7 +114,8 @@ class ClusterRuntime:
                  aggregator=None,
                  service_metrics_fn=None,
                  clock=None,
-                 sleeper=None):
+                 sleeper=None,
+                 throughput=None):
         if not isinstance(interval_seconds, (int, float)) \
                 or isinstance(interval_seconds, bool) \
                 or interval_seconds <= 0:
@@ -146,12 +153,15 @@ class ClusterRuntime:
                 return collect_service_metrics(model_state=snapshot)
             self._service_fn = _default_service_fn
 
+        self.throughput = throughput
         self._thread = None
         self._start_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._cycles = 0
         self._last_errors = {"collect": None, "service": None,
-                             "history": None, "prune": None}
+                             "throughput": None, "history": None,
+                             "prune": None}
+        self._throughput_window = None
         self._latest = None  # {"snapshot":..., "published_at":..., "cycle":N}
 
     # -- lifecycle ----------------------------------------------------------
@@ -223,6 +233,12 @@ class ClusterRuntime:
         if snapshot is not None:
             services, service_err = self._safe_service(snapshot)
 
+        # 2b) per-model throughput window (independent; a failure only drops
+        #     the throughput columns of this cycle).
+        window, throughput_err = self._safe_window()
+        if window is not None and isinstance(services, dict):
+            services = dict(services, throughput=window)
+
         # 3) atomic history write (one writer).  A history failure must never
         #    stop live monitoring: the snapshot still goes to the cache.
         history_err = None
@@ -238,8 +254,11 @@ class ClusterRuntime:
             self._cycles += 1
             self._last_errors = {"collect": collect_err,
                                  "service": service_err,
+                                 "throughput": throughput_err,
                                  "history": history_err,
                                  "prune": prune_err}
+            if window is not None:
+                self._throughput_window = window
             if snapshot is not None:
                 self._latest = {"snapshot": json.loads(
                     json.dumps(snapshot)),  # defensive deep copy
@@ -256,6 +275,15 @@ class ClusterRuntime:
     def _safe_service(self, snapshot):
         try:
             return self._service_fn(snapshot), None
+        except Exception as exc:  # noqa: BLE001
+            return None, _err_str(exc)
+
+    def _safe_window(self):
+        if self.throughput is None:
+            return None, None
+        try:
+            window = self.throughput.window()
+            return json.loads(json.dumps(window)), None  # JSON-safe copy
         except Exception as exc:  # noqa: BLE001
             return None, _err_str(exc)
 
@@ -290,6 +318,11 @@ class ClusterRuntime:
             return {"snapshot": self._latest["snapshot"],
                     "published_at": self._latest["published_at"],
                     "cycle": self._latest["cycle"]}
+
+    def latest_throughput(self):
+        """Last per-model throughput window (or ``None``); never samples."""
+        with self._state_lock:
+            return self._throughput_window
 
     def latest_snapshot(self):
         """Just the snapshot dict (or ``None``); never collects."""

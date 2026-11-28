@@ -303,6 +303,20 @@ class TestCurrent(ApiTestCase):
         self.assertEqual(body["service"]["gw_requests_total"], 10.0)
         self.assertEqual(body["cycle"], 7)
         self.assertEqual(body["snapshot_age_seconds"], 2.0)
+        # a runtime without a throughput sampler reports none
+        self.assertIsNone(body["throughput"])
+
+    def test_current_includes_the_latest_throughput_window(self):
+        snap = make_snapshot(NOW)
+        self.seed([(NOW, snap)], {NOW: make_services(NOW)})
+        self.rt.set_latest(snap, NOW - 2.0)
+        window = {"ts": NOW, "seconds": 15.0, "error": None,
+                  "models": {"qwen": {"decode_tps": 14.7, "state": "busy"}}}
+        self.rt.latest_throughput = lambda: window
+        code, hdr, body = self.jget("/api/cluster/current")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["throughput"]["models"]["qwen"]["decode_tps"],
+                         14.7)
 
     def test_current_no_snapshot(self):
         code, hdr, body = self.jget("/api/cluster/current")
