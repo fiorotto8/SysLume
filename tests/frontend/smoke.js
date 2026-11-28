@@ -119,7 +119,8 @@ async function testSplit() {
   assert(chips.length === 1 && hasClass(chips[0], "split"), "mode chip is split-styled");
   assert(subtreeText(banner).includes("inactive"), "vLLM shows inactive in split mode");
   assert(subtreeText(banner).includes("1,240"), "gateway shows 1,240 requests");
-  assert(subtreeText(banner).includes("up"), "gateway status up");
+  const gwStatus = findDescendants(banner, n => hasClass(n, "status-line") && /^\s*status/.test(subtreeText(n)) && subtreeText(n).includes("up"));
+  assert(gwStatus.length === 1, "gateway status line reads up for stored 1/0 flags");
 
   const grid = el(doc, "node-grid");
   assert(grid, "node-grid exists");

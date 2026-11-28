@@ -27,6 +27,8 @@ window.SysClusterRender = (() => {
   function secs(v) { return has(v) ? number(v, 0) + "s" : "—"; }
   function tokens(v) { return has(v) ? number(v / 1000, 0) + "k" : "—"; }
   function clock(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString() : "—"; }
+  // Stored 0/1 service flags arrive as numbers (1.0 / 0.0); live ones as booleans.
+  function flag(v) { return v === true || v === 1 ? true : v === false || v === 0 ? false : null; }
   function uptime(v) {
     if (!has(v)) return "—";
     const d = Math.floor(v / 86400), h = Math.floor((v % 86400) / 3600), m = Math.floor((v % 3600) / 60);
@@ -148,7 +150,7 @@ window.SysClusterRender = (() => {
     const rows = [
       line("status", st || "—", stKind),
       line("served model", g("vllm_served_model") || "—", g("vllm_served_model") ? "good" : "off"),
-      line("healthy", g("vllm_healthy") === true ? "yes" : g("vllm_healthy") === false ? "no" : "—", g("vllm_healthy") === true ? "good" : g("vllm_healthy") === false ? "bad" : "off"),
+      line("healthy", flag(g("vllm_healthy")) === true ? "yes" : flag(g("vllm_healthy")) === false ? "no" : "—", flag(g("vllm_healthy")) === true ? "good" : flag(g("vllm_healthy")) === false ? "bad" : "off"),
       line("running / queue", [g("vllm_running_reqs"), g("vllm_waiting_reqs")].map(v => has(v) ? number(v, 0) : "—").join(" / "), "off"),
       line("KV cache", frac(g("vllm_kv_cache_usage")), "off"),
       line("tokens in/out", [g("vllm_prompt_tokens_total"), g("vllm_generation_tokens_total")].map(tokens).join(" / "), "off"),
@@ -158,10 +160,10 @@ window.SysClusterRender = (() => {
 
   function gatewayPanel(s) {
     const g = k => s ? s[k] : undefined;
-    const avail = g("gw_available");
-    const kind = avail === true ? "good" : avail === false ? "bad" : "off";
+    const avail = flag(g("gw_available")), stale = flag(g("gw_stale")) === true;
+    const kind = avail === true ? (stale ? "warn" : "good") : avail === false ? "bad" : "off";
     const rows = [
-      line("status", avail === true ? (g("gw_stale") ? "stale" : "up") : avail === false ? "down" : "—", g("gw_stale") ? "warn" : kind),
+      line("status", avail === true ? (stale ? "stale" : "up") : avail === false ? "down" : "—", kind),
       line("uptime", uptime(g("gw_since_start_seconds")), "off"),
       line("requests (total)", has(g("gw_requests_total")) ? number(g("gw_requests_total"), 0) : "—", "off"),
       line("errors (total)", has(g("gw_errors_total")) ? number(g("gw_errors_total"), 0) : "—", has(g("gw_errors_total")) && g("gw_errors_total") > 0 ? "warn" : "off"),
