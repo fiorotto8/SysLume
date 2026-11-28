@@ -26,10 +26,11 @@ How each source becomes tokens and seconds
   increase is credited with the time since the previous increase of the
   same counter for the same task, so batch steps do not inflate the rate.
   A new task is assumed to have started half-way between two polls; its
-  first decoded tokens only set the decode baseline.  Both counters drop to
-  0 when the request ends, so the last fraction of a second of a request can
-  be missed.  For short prompts (well under a second of prefill) the
-  prefill rate is only indicative.
+  first decoded tokens only set the decode baseline, and prompt-counter
+  changes after decoding began are not counted as prefill.  Both counters
+  drop to 0 when the request ends, so the last fraction of a second of a
+  request can be missed.  A window reports a prefill rate only from 256
+  prompt tokens up, so short prompts show no prefill speed.
 * TensorFold counts finished requests (``generation_tokens_total``) plus
   ``generation_tokens_running`` for requests in flight; their sum grows at
   every decode step, so decode is measured live.  Prefill is reported when
@@ -73,6 +74,10 @@ RESCAN_SECONDS = 10.0
 MAP_REFRESH_SECONDS = 600.0
 #: Speeds measured over less than this many seconds are not reported.
 MIN_PHASE_SECONDS = 0.2
+#: A window's prefill rate needs at least this many prompt tokens: the last
+#: few tokens of a prompt, timed from the previous batch step, would give a
+#: meaningless rate on their own (short prompts report no prefill speed).
+MIN_PREFILL_TOKENS = 256
 #: Largest HTTP body read from any endpoint.
 MAX_BODY_BYTES = 4 * 1024 * 1024
 
@@ -387,7 +392,10 @@ class ThroughputSampler:
                     st["pre"], st["dec"] = pre, dec   # released: counters reset
                     continue
                 if pre > st["pre"]:
-                    acc.prefill(pre - st["pre"], now - st["pre_t"])
+                    # Prompt-counter changes after generation began are not
+                    # prompt processing: move the baseline, credit nothing.
+                    if st["dec"] == 0:
+                        acc.prefill(pre - st["pre"], now - st["pre_t"])
                     st["pre"], st["pre_t"] = pre, now
                 if dec > st["dec"]:
                     gained = dec - st["dec"]
@@ -462,7 +470,8 @@ class ThroughputSampler:
             for alias in self.aliases:
                 acc = self._acc[alias]
                 decode = _rate(acc.dec_tok, acc.dec_s)
-                prefill = _rate(acc.pre_tok, acc.pre_s)
+                prefill = (_rate(acc.pre_tok, acc.pre_s)
+                           if acc.pre_tok >= MIN_PREFILL_TOKENS else None)
                 last = self._last[alias]
                 if decode is not None:
                     last["decode_tps"], last["decode_ts"] = decode, wall

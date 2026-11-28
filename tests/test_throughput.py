@@ -163,16 +163,39 @@ class TestOllamaAccounting(SamplerCase):
         self.http.slots[5002] = [slot(1, False)]
         for t, state in [(0, slot(4, True, pre=100, dec=10)),
                          (1, slot(4, True, pre=100, dec=30)),
-                         (2, slot(5, True, pre=200, dec=0)),   # next request
-                         (3, slot(5, True, pre=200, dec=8)),
-                         (4, slot(5, True, pre=200, dec=28))]:
+                         (2, slot(5, True, pre=600, dec=0)),   # next request
+                         (3, slot(5, True, pre=600, dec=8)),
+                         (4, slot(5, True, pre=600, dec=28))]:
             self.http.slots[5001] = [state]
             self.at(s, t)
         q = s.window()["models"]["qwen"]
         # task 4: 20 tokens / 1 s; task 5: 20 tokens / 1 s (first 8 = baseline)
         self.assertEqual(q["decode_tps"], 20.0)
         self.assertEqual(q["tokens_out"], 48)
-        self.assertEqual(q["prefill_tps"], round(200 / 0.5, 1))
+        self.assertEqual(q["prefill_tps"], round(600 / 0.5, 1))
+
+    def test_prompt_counter_moving_during_decode_is_not_prefill(self):
+        s = self.make(pool=False)
+        self.http.slots[5002] = [slot(1, False)]
+        for t, state in [(0, slot(6, True, pre=3000, dec=40)),   # baseline
+                         (1, slot(6, True, pre=3000, dec=45)),
+                         (20, slot(6, True, pre=3004, dec=140))]:
+            self.http.slots[5001] = [state]
+            self.at(s, t)
+        q = s.window()["models"]["qwen"]
+        self.assertIsNone(q["prefill_tps"])        # not 4 tokens / 20 s
+        self.assertIsNone(q["last_prefill_tps"])
+        self.assertEqual(q["decode_tps"], 5.0)     # 100 tokens / 20 s
+
+    def test_a_prompt_tail_alone_reports_no_prefill_rate(self):
+        s = self.make(pool=False)
+        self.http.slots[5002] = [slot(1, False)]
+        self.http.slots[5001] = [slot(9, True, pre=4096, dec=0)]
+        self.at(s, 0)
+        s.window()                                  # window ends mid-prompt
+        self.http.slots[5001] = [slot(9, True, pre=4100, dec=0)]
+        self.at(s, 3)
+        self.assertIsNone(s.window()["models"]["qwen"]["prefill_tps"])
 
     def test_unloaded_unreachable_and_unknown_runners(self):
         s = self.make(runners=[(BLOB_Q, 5001), ("/blobs/other", 5009)],
