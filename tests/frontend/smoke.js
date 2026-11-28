@@ -52,12 +52,12 @@ function combinedSource() {
   if (!_combined) _combined = FILES.map(f => fs.readFileSync(path.join(STATIC, f), "utf8")).join("\n;\n");
   return _combined;
 }
-function boot(currentFixture, endTs) {
+function boot(currentFixture, endTs, histNode) {
   const root = new Element("html");
   const doc = makeDocument(root);
   const elements = {};
   IDS.forEach(id => { const e = new Element("div"); e.id = id; elements[id] = e; root.appendChild(e); });
-  elements["hist-node"].value = "dgx01";
+  elements["hist-node"].value = histNode || "dgx01";
   elements["preset"].value = "21600";
   elements["live"].checked = true;
   elements["node-grid"].className = "node-grid";
@@ -104,8 +104,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function assert(cond, msg) { if (!cond) throw new Error("ASSERT FAILED: " + msg); }
 
-async function runScenario(tag, current, endTs) {
-  const doc = boot(current, endTs);
+async function runScenario(tag, current, endTs, histNode) {
+  const doc = boot(current, endTs, histNode);
   await sleep(150);           // let init + first refresh/history load settle
   return {doc, endTs};
 }
@@ -182,10 +182,13 @@ async function testCurrentModes() {
     assert(hasClass(chip, mode), mode + " styled correctly");
     const rows = findDescendants(banner, n => hasClass(n, "status-line"));
     const aliasReady = alias => rows.some(n => subtreeText(n).includes(alias) && subtreeText(n).includes("ready"));
-    assert(aliasReady(mode === "pooled" ? "large" : "medium-abliterated"), mode + " alias ready");
-    if (mode === "independent") assert(aliasReady("medium"), "DGX03 medium ready");
-    if (mode === "pooled") assert(txt.includes("both present"), "pool rank readiness shown");
-    assert(subtreeText(el(doc, "node-grid")).includes(mode === "pooled" ? "large · ready" : "medium · ready"), "node cards reflect backend");
+    assert(aliasReady(mode === "pooled" ? "glm" : "legacy vLLM · DGX02"), mode + " alias ready");
+    if (mode === "independent") assert(aliasReady("legacy vLLM · DGX03"), "DGX03 legacy backend ready");
+    if (mode === "pooled") {
+      assert(txt.includes("both present"), "pool rank readiness shown");
+      assert(!txt.includes("legacy vLLM"), "pooled mode hides the legacy backends");
+    }
+    assert(subtreeText(el(doc, "node-grid")).includes(mode === "pooled" ? "glm · ready" : "legacy vLLM · DGX03 · ready"), "node cards reflect backend");
     const segs = findDescendants(el(doc, "timeline"), n => hasClass(n, "tl-seg"));
     assert(segs.some(n => hasClass(n, "independent")) && segs.some(n => hasClass(n, "pooled")), "new timeline styles");
     console.log("PASS " + mode + " scenario");
@@ -194,7 +197,7 @@ async function testCurrentModes() {
   bad.snapshot.cluster.raw.heavy_api.models = ["wrong-model"];
   const {doc} = await runScenario("wrong-identity", bad, ts + 2);
   const rows = findDescendants(el(doc, "cluster-banner"), n => hasClass(n, "status-line"));
-  assert(rows.some(n => subtreeText(n).includes("medium-abliterated") && subtreeText(n).includes("unavailable")), "wrong identity is unavailable despite health 200");
+  assert(rows.some(n => subtreeText(n).includes("legacy vLLM · DGX02") && subtreeText(n).includes("unavailable")), "wrong identity is unavailable despite health 200");
   const pool = fx.pooledCurrent(ts);
   pool.snapshot.cluster.raw.pooled.both_ranks_present = false;
   const p = await runScenario("missing-rank", pool, ts + 2);
@@ -202,11 +205,47 @@ async function testCurrentModes() {
   console.log("PASS wrong-identity and missing-rank scenarios");
 }
 
+async function testCompareAndBars() {
+  const ts = 1_760_002_000;
+  const cur = fx.pooledCurrent(ts);
+  // DGX01 serves the two light models; mark them resident in its Ollama component.
+  const comp = cur.snapshot.nodes.dgx01.sample.components.ollama;
+  comp.models["qwen3.8-orca:q8-qwen38"] = {installed: true, resident: true, disk_size_bytes: 29e9};
+  comp.models["gemma4-31b-heretic:q8"] = {installed: true, resident: false, disk_size_bytes: 33e9};
+  const {doc} = await runScenario("compare", cur, ts + 2, "all");
+
+  const chartPanels = findDescendants(el(doc, "charts"), n => n.nodeType === 1 && hasClass(n, "chart-panel"));
+  assert(chartPanels.length === 9, "compare view renders 9 per-metric charts, got " + chartPanels.length);
+  const chartText = subtreeText(el(doc, "charts"));
+  ["GPU utilization", "Free memory", "GPU power", "DGX01", "DGX02", "DGX03"].forEach(s =>
+    assert(chartText.includes(s), "compare charts show " + s));
+  assert(/across 3 nodes/.test(subtreeText(el(doc, "hist-summary"))), "summary counts samples across 3 nodes");
+
+  const merged = SysClusterHistory.mergeNodes(nodeHistoryFixture(ts, 300), "gpu_percent");
+  assert(Object.keys(merged.series).join() === "dgx01,dgx02,dgx03", "merge keys series by node");
+  assert(merged.timestamps.length === 30 && merged.sample_count === 180, "merge keeps the bucket grid and counts");
+
+  const grid = el(doc, "node-grid");
+  const cards = findDescendants(grid, n => hasClass(n, "node-card"));
+  cards.forEach(c => assert(findDescendants(c, n => hasClass(n, "perf-row")).length === 5, "five performance bars per node"));
+  assert(cards.every(c => findDescendants(c, n => hasClass(n, "bar-mark")).length === 1), "memory bar carries the 16 GiB marker");
+  const gridText = subtreeText(grid);
+  assert(/GiB free/.test(gridText), "free memory shown in GiB");
+  assert(gridText.includes("qwen · gemma (installed)"), "DGX01 card lists its light models");
+  const banner = subtreeText(el(doc, "cluster-banner"));
+  assert(banner.includes("Pooled · glm"), "pooled mode labelled glm");
+  const rows = findDescendants(el(doc, "cluster-banner"), n => hasClass(n, "status-line"));
+  assert(rows.some(n => subtreeText(n).includes("qwen · DGX01") && subtreeText(n).includes("resident")), "qwen resident on DGX01");
+  assert(rows.some(n => subtreeText(n).includes("gemma · DGX01") && subtreeText(n).includes("installed")), "gemma installed state shown");
+  console.log("PASS compare charts, performance bars and light models");
+}
+
 (async () => {
   try {
     await testSplit();
     await testHeavy();
     await testCurrentModes();
+    await testCompareAndBars();
     console.log("\nALL FRONTEND SMOKE TESTS PASSED");
     process.exit(0);
   } catch (err) {

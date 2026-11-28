@@ -183,8 +183,12 @@ suite below also covers the collectors, aggregator, HTTP API, and history.
 The central service exposes `/healthz` and `/api/cluster/current` for live
 verification. Heavy-mode frontend tests use fixtures and do not start models.
 
-The cluster view supports `independent` (two medium backends) and `pooled`
-(one large model across both workers), alongside historical split/heavy data.
+The cluster view shows the three nodes side by side: each card has same-scale
+CPU, GPU, memory (with a marker where 16 GiB would remain free), GPU power and
+GPU temperature bars, and the history charts compare one metric across all
+three nodes, each node in its own colour (or show one node in detail). It
+supports `pooled` (one model across both workers, `glm`) next to DGX01's local
+`qwen` and `gemma`, the legacy `independent` mode, and historical split/heavy data.
 Readiness comes from the controller's endpoint/model observations; pooled
 readiness also requires both ranks. Queue, KV, and token counters remain
 unknown when unavailable. For these modes the service collector reuses the

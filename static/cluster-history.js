@@ -28,8 +28,50 @@ window.SysClusterHistory = (() => {
   ];
   const METRICS = Array.from(new Set(GROUPS.reduce((a, g) => a.concat(g.keys.map(k => k[0])), []))).join(",");
 
-  let range = null, charts = [];
-  let histNode = "dgx01", baseDuration = 21600;
+  // Compare view: one metric per chart, one line per node, same colour per
+  // node everywhere (DGX01 = chart-1, DGX02 = chart-2, DGX03 = chart-3).
+  const NODES = [["dgx01", "DGX01"], ["dgx02", "DGX02"], ["dgx03", "DGX03"]];
+  const COMPARE_GROUPS = [
+    {metric: "gpu_percent", title: "GPU utilization", unit: "%", max: 100, wide: true},
+    {metric: "cpu_percent", title: "CPU utilization", unit: "%", max: 100},
+    {metric: "ram_available_bytes", title: "Free memory", unit: "GiB", factor: 1073741824,
+     refs: [{value: 16, label: "16 GiB rule"}]},
+    {metric: "gpu_power_w", title: "GPU power", unit: "W"},
+    {metric: "gpu_temp_c", title: "GPU temperature", unit: "°C"},
+    {metric: "net_rx_bps", title: "Network receive", unit: "MiB/s", factor: 1048576},
+    {metric: "net_tx_bps", title: "Network transmit", unit: "MiB/s", factor: 1048576},
+    {metric: "load_1", title: "Load average (1 min)", unit: "runnable / waiting"},
+    {metric: "swap_used_bytes", title: "Swap used", unit: "GiB", factor: 1073741824},
+  ].map(g => Object.assign({}, g, {keys: NODES}));
+  const COMPARE_METRICS = COMPARE_GROUPS.map(g => g.metric).join(",");
+  const NODE_LIST = NODES.map(n => n[0]).join(",");
+
+  // Merge one metric of every node into the single-node data shape the Chart
+  // engine expects, with the node ids as series keys. node_history puts all
+  // nodes on the same bucket grid, so entries line up by index.
+  function mergeNodes(data, metric) {
+    const per = (data && data.per_node) || {};
+    const ids = NODES.map(n => n[0]).filter(id => per[id]);
+    const len = ids.reduce((n, id) => Math.max(n, (per[id].timestamps || []).length), 0);
+    const timestamps = [], sampleCounts = [], series = {};
+    for (let i = 0; i < len; i++) {
+      const counts = ids.map(id => (per[id].sample_counts || [])[i] || 0);
+      const withData = ids.find((id, k) => counts[k] > 0) || ids[0];
+      timestamps.push(per[withData].timestamps[i]);
+      sampleCounts.push(Math.max(0, ...counts));
+    }
+    ids.forEach(id => {
+      const s = per[id].series && per[id].series[metric];
+      series[id] = s || {mean: [], min: [], max: [], count: []};
+    });
+    const sampleCount = ids.reduce((t, id) => t + (per[id].sample_counts || []).reduce((a, b) => a + (b || 0), 0), 0);
+    return {timestamps, sample_counts: sampleCounts, series, sample_count: sampleCount,
+            bucket_seconds: data && data.bucket_seconds};
+  }
+
+  let range = null, charts = [], container = null;
+  let histNode = "all", baseDuration = 21600;
+  const compare = () => histNode === "all";
   let nodeEl, presetEl, liveEl, controller = null, debounce = null;
   const now = () => Date.now() / 1000;
 
@@ -46,13 +88,24 @@ window.SysClusterHistory = (() => {
     controller = new AbortController();
     const my = controller;
     try {
-      const data = await get(`/api/history/node?nodes=${histNode}&metrics=${METRICS}&start=${range.from}&end=${range.to}&points=1000`, my.signal);
+      const nodes = compare() ? NODE_LIST : histNode, metrics = compare() ? COMPARE_METRICS : METRICS;
+      const data = await get(`/api/history/node?nodes=${nodes}&metrics=${metrics}&start=${range.from}&end=${range.to}&points=1000`, my.signal);
       if (my !== controller) return;
-      const nodeData = data.per_node && data.per_node[histNode];
-      charts.forEach(c => c.setData(nodeData || {timestamps: [], sample_counts: [], series: {}}));
-      const n = nodeData && nodeData.sample_count ? nodeData.sample_count : 0;
-      const grouped = nodeData && nodeData.sample_counts && nodeData.sample_counts.some(x => x > 1);
-      text("hist-summary", n ? `${n.toLocaleString()} samples · ${grouped ? `${number(nodeData.bucket_seconds, 0)}s buckets` : "recorded resolution"} · 30-day retention` : "no stored samples in this range · 30-day retention");
+      let summary;
+      if (compare()) {
+        const merged = charts.map(c => mergeNodes(data, c.def.metric));
+        charts.forEach((c, i) => c.setData(merged[i]));
+        summary = merged[0] || {sample_count: 0, sample_counts: []};
+        summary.bucket_seconds = data.bucket_seconds;
+      } else {
+        summary = data.per_node && data.per_node[histNode];
+        charts.forEach(c => c.setData(summary || {timestamps: [], sample_counts: [], series: {}}));
+        if (summary) summary.bucket_seconds = summary.bucket_seconds || data.bucket_seconds;
+      }
+      const n = summary && summary.sample_count ? summary.sample_count : 0;
+      const grouped = summary && summary.sample_counts && summary.sample_counts.some(x => x > 1);
+      const scope = compare() ? " across 3 nodes" : "";
+      text("hist-summary", n ? `${n.toLocaleString()} samples${scope} · ${grouped ? `${number(summary.bucket_seconds, 0)}s buckets` : "recorded resolution"} · 30-day retention` : "no stored samples in this range · 30-day retention");
       M.notice("");
     } catch (error) {
       if (error.name === "AbortError") return;
@@ -64,7 +117,7 @@ window.SysClusterHistory = (() => {
 
   // --- mode timeline (fixed 24h window; authoritative cluster-model mode)
   const TL_HOURS = 24;
-  const MODE_SHORT = {"independent": "independent", "pooled": "pooled·large", "heavy-qwen": "heavy·qwen", "heavy-deepseek": "heavy·deepseek", "split": "split", "heavy:qwen": "heavy·qwen", "heavy:deepseek": "heavy·deepseek", "stop": "stop", "unknown": "unknown"};
+  const MODE_SHORT = {"independent": "independent", "pooled": "pooled·glm", "heavy-qwen": "heavy·qwen", "heavy-deepseek": "heavy·deepseek", "split": "split", "heavy:qwen": "heavy·qwen", "heavy:deepseek": "heavy·deepseek", "stop": "stop", "unknown": "unknown"};
   function modeCls(mode) {
     if (mode === "heavy:qwen" || mode === "heavy:deepseek") return mode.replace("heavy:", "heavy-");
     return ["independent", "pooled", "heavy-qwen", "heavy-deepseek", "split", "stop", "unknown", "degraded", "unreachable", "transitioning"].includes(mode) ? mode : "unknown";
@@ -128,10 +181,16 @@ window.SysClusterHistory = (() => {
     el.append(wrap);
   }
 
+  function buildCharts() {
+    charts.forEach(c => { if (c.resize) c.resize.disconnect(); });
+    container.innerHTML = "";
+    charts = (compare() ? COMPARE_GROUPS : GROUPS).map(def => new Chart(def, range, container));
+  }
+
   function init() {
     nodeEl = byId("hist-node"); presetEl = byId("preset"); liveEl = byId("live");
     if (presetEl) baseDuration = Math.min(RETENTION, Number(presetEl.value) || baseDuration);
-    histNode = nodeEl ? nodeEl.value : "dgx01";
+    histNode = nodeEl && nodeEl.value ? nodeEl.value : "all";
     range = {
       from: now() - baseDuration, to: now(), interval: SAMPLE,
       onChange: (start, end) => { if (liveEl) liveEl.checked = false; setWindow(start, end); queueHistory(); },
@@ -145,12 +204,16 @@ window.SysClusterHistory = (() => {
         queueHistory();
       },
     };
-    const container = byId("charts");
-    container.innerHTML = "";
-    charts = GROUPS.map(def => new Chart(def, range, container));
+    container = byId("charts");
+    buildCharts();
     window.addEventListener("themechange", () => charts.forEach(c => c.draw()));
 
-    if (nodeEl) nodeEl.addEventListener("change", () => { histNode = nodeEl.value; queueHistory(); });
+    if (nodeEl) nodeEl.addEventListener("change", () => {
+      const wasCompare = compare();
+      histNode = nodeEl.value || "all";
+      if (wasCompare !== compare()) { buildCharts(); setWindow(range.from, range.to); }
+      queueHistory();
+    });
     if (presetEl) presetEl.addEventListener("change", () => {
       baseDuration = Math.min(RETENTION, Number(presetEl.value) || baseDuration);
       if (liveEl) liveEl.checked = true;
@@ -186,5 +249,5 @@ window.SysClusterHistory = (() => {
     }, 15000);
     return {range};
   }
-  return {init, GROUPS};
+  return {init, GROUPS, COMPARE_GROUPS, mergeNodes};
 })();

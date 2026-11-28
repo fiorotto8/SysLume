@@ -12,6 +12,8 @@
 // or one node's entry from ``node_history()["per_node"]``:
 //   {timestamps:[..], sample_counts:[..], bucket_seconds, sample_count,
 //    series:{<metric>:{mean:[], min:[], max:[], count:[]}}}
+// Optional ``def.refs`` = [{value, label}] draws dashed reference lines in
+// display units (e.g. a 16 GiB free-memory rule) and keeps them on the axis.
 window.SysCharts = (() => {
   const {has, number} = M;
 
@@ -115,6 +117,8 @@ window.SysCharts = (() => {
         const series = this.data.series[key];
         if (series) for (const value of series.max) if (has(value)) { maximum = Math.max(maximum, value / this.factor); readings = true; }
       });
+      const refs = this.def.refs || [];
+      refs.forEach(r => { if (has(r.value)) maximum = Math.max(maximum, r.value); });
       const upper = this.def.max || niceMax(maximum * 1.07);
       const y = value => bottom - value / upper * (bottom - top);
       ctx.font = "10px system-ui, sans-serif"; ctx.fillStyle = color("--muted"); ctx.lineWidth = 1;
@@ -123,6 +127,12 @@ window.SysCharts = (() => {
         ctx.strokeStyle = color("--line"); ctx.beginPath(); ctx.moveTo(left, yy); ctx.lineTo(right,yy); ctx.stroke();
         ctx.textAlign = "right"; ctx.fillText(axisNumber(value), left - 9, yy + 3);
       }
+      refs.forEach(r => {
+        if (!has(r.value) || r.value > upper) return;
+        const yy = y(r.value);
+        ctx.strokeStyle = color("--warn"); ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(left, yy); ctx.lineTo(right, yy); ctx.stroke(); ctx.setLineDash([]);
+        if (r.label) { ctx.fillStyle = color("--warn"); ctx.textAlign = "right"; ctx.fillText(r.label, right - 4, yy - 4); ctx.fillStyle = color("--muted"); }
+      });
       const ticks = width < 430 ? 3 : width < 750 ? 4 : 7;
       for (let i = 0; i < ticks; i++) {
         const time = from + span * i / (ticks - 1), xx = x(time), d = new Date(time * 1000);

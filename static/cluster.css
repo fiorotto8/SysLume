@@ -38,7 +38,26 @@
 .node-card[data-state="stale"] { border-color: var(--warn); }
 .node-card[data-state="error"] { border-color: var(--bad); }
 .node-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
-.node-name { font-size: 16px; font-weight: 720; letter-spacing: -.4px; }
+.node-name { font-size: 16px; font-weight: 720; letter-spacing: -.4px; display: flex; align-items: center; gap: 8px; }
+/* Each node keeps the colour of its line in the compare charts. */
+.node-name::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: var(--muted); flex-shrink: 0; }
+.node-card[data-node="dgx01"] .node-name::before { background: var(--chart-1); }
+.node-card[data-node="dgx02"] .node-name::before { background: var(--chart-2); }
+.node-card[data-node="dgx03"] .node-name::before { background: var(--chart-3); }
+/* Same-scale performance bars */
+.perf { display: grid; gap: 9px; margin-bottom: 14px; }
+.perf-row { display: grid; grid-template-columns: 70px minmax(0, 1fr) 96px; align-items: center; gap: 10px; font-size: 11px; }
+.perf-label { color: var(--muted); text-transform: uppercase; letter-spacing: .6px; font-size: 10px; }
+.perf-val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; color: var(--ink); white-space: nowrap; }
+.bar { position: relative; height: 10px; border-radius: 6px; background: var(--secondary); border: 1px solid var(--line); overflow: visible; }
+.bar-fill { height: 100%; border-radius: 6px; background: var(--accent); transition: width .4s ease; }
+.bar-fill.busy { background: var(--violet); }
+.bar-fill.hot, .bar-fill.bad { background: var(--bad); }
+.bar-fill.warn { background: var(--warn); }
+.bar-fill.ok { background: var(--good); }
+.bar-fill.power { background: var(--chart-4, var(--accent)); }
+.bar-fill.temp { background: var(--muted); }
+.bar-mark { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--warn); border-radius: 1px; }
 .node-role { font-size: 10px; color: var(--muted); margin-top: 2px; }
 .node-quick { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
 .quick { min-width: 0; }

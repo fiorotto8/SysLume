@@ -8,12 +8,14 @@ window.SysClusterRender = (() => {
   const NODE_IDS = ["dgx01", "dgx02", "dgx03"];
   const NODE_LABEL = {dgx01: "DGX01", dgx02: "DGX02", dgx03: "DGX03"};
   const NODE_ROLE = {
-    dgx01: "controller · dashboard",
-    dgx02: "medium-abliterated · pool rank 0",
-    dgx03: "medium · pool rank 1",
+    dgx01: "control · qwen + gemma (Ollama)",
+    dgx02: "glm rank 0 · API 192.168.0.2:8888",
+    dgx03: "glm rank 1",
   };
+  // DGX01 Ollama models behind the two light aliases.
+  const LIGHT_MODELS = [["qwen", "qwen3.8-orca:q8-qwen38"], ["gemma", "gemma4-31b-heretic:q8"]];
   const MODE_LABEL = {
-    split: "Split", independent: "Independent", pooled: "Pooled · large",
+    split: "Split", independent: "Independent (legacy)", pooled: "Pooled · glm",
     "heavy-qwen": "Heavy · Qwen", "heavy-deepseek": "Heavy · DeepSeek",
     "heavy:qwen": "Heavy · Qwen", "heavy:deepseek": "Heavy · DeepSeek",
     stop: "Stopped", unknown: "Unknown",
@@ -100,14 +102,25 @@ window.SysClusterRender = (() => {
       const models = Array.isArray(e.models) ? e.models : id === "dgx02"
         ? (raw.heavy_api && raw.heavy_api.models || []) : String(e.model || "").split(",").filter(Boolean);
       const expected = e.model_expected || (id === "dgx02" ? e.model : null);
-      result[id] = {alias: id === "dgx02" ? "medium-abliterated" : "medium",
+      result[id] = {alias: id === "dgx02" ? "legacy vLLM · DGX02" : "legacy vLLM · DGX03",
         models, expected, ready: e.health === "200" && !!expected && models.includes(expected)};
     });
     const models = Array.isArray(pool.models) ? pool.models : [];
-    result.pool = {alias: "large", models, expected: pool.model_expected,
+    result.pool = {alias: "glm", models, expected: pool.model_expected,
       ready: pool.health === "200" && pool.both_ranks_present === true &&
         !!pool.model_expected && models.includes(pool.model_expected)};
     return result;
+  }
+
+  // DGX01 light models: resident / installed / missing, from its Ollama component.
+  function lightModels(snapshot) {
+    const n = snapshot && snapshot.nodes && snapshot.nodes.dgx01;
+    const models = (n && n.sample && n.sample.components && n.sample.components.ollama &&
+      n.sample.components.ollama.models) || {};
+    return LIGHT_MODELS.map(([alias, model]) => {
+      const e = models[model];
+      return {alias, model, state: !e ? "missing" : e.resident ? "resident" : e.installed ? "installed" : "missing"};
+    });
   }
 
   function inferencePanel(snapshot) {
@@ -115,7 +128,9 @@ window.SysClusterRender = (() => {
     const transitioning = snapshot && snapshot.cluster && snapshot.cluster.transitioning;
     const backends = inferenceBackends(snapshot);
     const rows = [];
-    ["dgx02", "dgx03", "pool"].forEach(id => {
+    lightModels(snapshot).forEach(l => rows.push(line(`${l.alias} · DGX01`, l.state,
+      l.state === "resident" ? "good" : l.state === "installed" ? "warn" : "bad")));
+    (mode === "pooled" ? ["pool"] : ["dgx02", "dgx03", "pool"]).forEach(id => {
       const e = backends[id];
       const expectedActive = mode === "pooled" ? id === "pool" : id !== "pool";
       const status = transitioning ? "transitioning" : e.ready ? "ready" : expectedActive ? "unavailable" : "inactive";
@@ -198,6 +213,50 @@ window.SysClusterRender = (() => {
     return r;
   }
 
+  // Same-scale bars on every card so the three nodes compare at a glance.
+  // GB10 shares one memory pool: "memory" is unified RAM, and the marker is
+  // where 16 GiB would remain free (the cluster's operating rule).
+  const FREE_RULE_BYTES = 16 * 1073741824;
+  const POWER_SCALE_W = 150, TEMP_SCALE_C = 100;
+  function bar(label, fraction, valueText, kind, markFraction, title) {
+    const row = document.createElement("div"); row.className = "perf-row";
+    if (title) row.title = title;
+    const lab = document.createElement("span"); lab.className = "perf-label"; lab.textContent = label;
+    const track = document.createElement("div"); track.className = "bar";
+    const fill = document.createElement("div"); fill.className = "bar-fill " + (kind || "");
+    fill.style.width = has(fraction) ? Math.max(0, Math.min(100, fraction * 100)).toFixed(1) + "%" : "0%";
+    track.append(fill);
+    if (has(markFraction)) {
+      const mark = document.createElement("div"); mark.className = "bar-mark";
+      mark.style.left = Math.max(0, Math.min(100, markFraction * 100)).toFixed(1) + "%";
+      track.append(mark);
+    }
+    const val = document.createElement("span"); val.className = "perf-val"; val.textContent = valueText;
+    row.append(lab, track, val);
+    return row;
+  }
+  function perfBars(m) {
+    const wrap = document.createElement("div"); wrap.className = "perf";
+    const util = v => has(v) ? (v >= 85 ? "hot" : v >= 50 ? "busy" : "") : "";
+    const total = has(m.mem_unified_total_bytes) ? m.mem_unified_total_bytes : m.ram_total_bytes;
+    const used = has(m.mem_unified_used_bytes) ? m.mem_unified_used_bytes : m.ram_used_bytes;
+    const free = has(m.ram_available_bytes) ? m.ram_available_bytes : (has(total) && has(used) ? total - used : null);
+    const memKind = has(free) ? (free < FREE_RULE_BYTES ? "bad" : free < FREE_RULE_BYTES * 1.25 ? "warn" : "ok") : "";
+    const memText = has(free) ? `${number(free / 1073741824, 1)} GiB free` : "—";
+    wrap.append(
+      bar("CPU", has(m.cpu_percent) ? m.cpu_percent / 100 : null, pct(m.cpu_percent), util(m.cpu_percent)),
+      bar("GPU", has(m.gpu_percent) ? m.gpu_percent / 100 : null, pct(m.gpu_percent), util(m.gpu_percent)),
+      bar("Memory", has(total) && has(used) ? used / total : null, memText, memKind,
+        has(total) ? (total - FREE_RULE_BYTES) / total : null,
+        has(total) && has(used) ? `${gib(used)} used of ${gib(total)} · marker = 16 GiB free` : ""),
+      bar("GPU power", has(m.gpu_power_w) ? m.gpu_power_w / POWER_SCALE_W : null,
+        has(m.gpu_power_w) ? number(m.gpu_power_w, 0) + " W" : "—", "power"),
+      bar("GPU temp", has(m.gpu_temp_c) ? m.gpu_temp_c / TEMP_SCALE_C : null,
+        has(m.gpu_temp_c) ? number(m.gpu_temp_c, 0) + " °C" : "—", has(m.gpu_temp_c) && m.gpu_temp_c >= 85 ? "hot" : "temp"),
+    );
+    return wrap;
+  }
+
   function renderNodes(nodes, snapshot) {
     const grid = byId("node-grid");
     if (!grid) return;
@@ -210,6 +269,7 @@ window.SysClusterRender = (() => {
     const card = document.createElement("article"); card.className = "node-card";
     const state = entry ? entry.state : "unknown";
     card.dataset.state = STATE_BADGE[state] || "unknown";
+    card.dataset.node = id;
 
     const head = document.createElement("div"); head.className = "node-head";
     const namebox = document.createElement("div");
@@ -232,20 +292,18 @@ window.SysClusterRender = (() => {
       return card;
     }
 
-    const ramTotal = m.mem_unified_total_bytes, ramUsed = m.mem_unified_used_bytes;
-    const ramPct = has(ramTotal) && has(ramUsed) ? (ramUsed / ramTotal * 100) : null;
     const mode = snapshot && snapshot.cluster && snapshot.cluster.mode;
     const currentInference = id !== "dgx01" && ["independent", "pooled"].includes(mode);
     const backend = currentInference ? inferenceBackends(snapshot)[mode === "pooled" ? "pool" : id] : null;
+    card.append(perfBars(m));
     const quicks = document.createElement("div"); quicks.className = "node-quick";
-    quicks.append(
-      quick("cpu", pct(m.cpu_percent)),
-      quick("gpu", pct(m.gpu_percent)),
-      quick("ram", has(ramPct) ? number(ramPct, 0) + "%" : "—"),
-      quick("gpu mem", pct(m.gpu_memory_percent)),
-      quick(currentInference ? "inference" : "ollama models", currentInference
+    const serving = id === "dgx01"
+      ? lightModels(snapshot).map(l => `${l.alias}${l.state === "resident" ? "" : " (" + l.state + ")"}`).join(" · ")
+      : currentInference
         ? backend.alias + (snapshot.cluster.transitioning ? " · transitioning" : backend.ready ? " · ready" : " · unavailable")
-        : has(m.ollama_models_resident) ? number(m.ollama_models_resident, 0) + " resident" : (m.ollama_up === 1 ? "up" : "down")),
+        : "idle";
+    quicks.append(
+      quick("serving", serving),
       quick("load (1m)", has(m.load_1) ? number(m.load_1, 1) : "—"),
     );
     card.append(quicks);
@@ -262,6 +320,7 @@ window.SysClusterRender = (() => {
     const rows = document.createElement("div"); rows.className = "rows";
     rows.append(
       detailRow("cpu iowait", pct(m.cpu_iowait_percent)),
+      detailRow("gpu memory controller", pct(m.gpu_memory_percent)),
       detailRow("cpu freq", has(m.cpu_freq_mhz) ? number(m.cpu_freq_mhz, 0) + " MHz" : "—"),
       detailRow("gpu temp / power", `${has(m.gpu_temp_c) ? number(m.gpu_temp_c, 0) + "°C" : "—"} / ${has(m.gpu_power_w) ? number(m.gpu_power_w, 0) + " W" : "—"}`),
       detailRow("gpu vram", `${m.gpu_vram_used_bytes ? gib(m.gpu_vram_used_bytes) : "—"} / ${m.gpu_vram_total_bytes ? gib(m.gpu_vram_total_bytes) : "—"}`),
