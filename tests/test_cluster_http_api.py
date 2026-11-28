@@ -29,7 +29,7 @@ import urllib.request
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from cluster.history import ClusterHistoryStore, NODE_IDS, NODE_METRICS, SERVICE_METRICS
-from cluster.http_api import ApiError, ClusterHttpApi, MAX_POINTS
+from cluster.http_api import ApiError, ClusterHttpApi, MAX_POINTS, _QuietServer
 
 NOW = 1_700_000_000.0
 ALL_NODES = list(NODE_IDS)
@@ -845,3 +845,30 @@ class TestStaticServing(StaticServingTestCase):
         code, hdr, raw = self.get("/", headers={"Host": "evil.example"})
         self.assertEqual(code, 403)
         self.assertEqual(json.loads(raw)["code"], "host_not_allowed")
+
+
+class TestClientDisconnects(unittest.TestCase):
+    """A client that goes away mid-request leaves no traceback in the log."""
+
+    def _error_output(self, exc):
+        import io
+        from contextlib import redirect_stderr
+        from http.server import BaseHTTPRequestHandler
+        server = _QuietServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        self.addCleanup(server.server_close)
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            try:
+                raise exc
+            except Exception:
+                server.handle_error(None, ("127.0.0.1", 60846))
+        return buf.getvalue()
+
+    def test_disconnects_are_silent(self):
+        for exc in (ConnectionResetError(104, "Connection reset by peer"),
+                    BrokenPipeError(32, "Broken pipe"), TimeoutError()):
+            self.assertEqual(self._error_output(exc), "", type(exc).__name__)
+
+    def test_other_errors_are_still_reported(self):
+        out = self._error_output(ValueError("handler bug"))
+        self.assertIn("ValueError: handler bug", out)

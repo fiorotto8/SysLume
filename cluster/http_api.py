@@ -67,6 +67,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -487,7 +488,7 @@ class ClusterHttpApi:
         if self._httpd is not None:
             raise RuntimeError("HTTP API already started")
         handler = _make_handler(self)
-        self._httpd = ThreadingHTTPServer((self._bind_host, self._port), handler)
+        self._httpd = _QuietServer((self._bind_host, self._port), handler)
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(
             target=self._httpd.serve_forever, kwargs={"poll_interval": 0.2},
@@ -507,6 +508,20 @@ class ClusterHttpApi:
         if self._thread is not None:
             self._thread.join(timeout)
             self._thread = None
+
+
+class _QuietServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that stays silent when a client simply goes away.
+
+    A browser tab or the Tailscale proxy closing a keep-alive connection
+    mid-request (reset, broken pipe, timeout) is normal; the stock server
+    would print a full traceback for it.  Any other error is still reported.
+    """
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
 
 
 def _make_handler(api):
