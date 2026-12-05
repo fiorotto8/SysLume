@@ -2,7 +2,8 @@
 
 A small sampler thread polls, read-only and once a second:
 
-* every Ollama ``llama-server`` runner on DGX01 (``/slots``): qwen, gemma;
+* standalone ``llama-server`` processes on DGX01 (``/slots``, by port): qwen
+  (Qwen4 since 5 December 2026), plus any Ollama runner still configured;
 * the TensorFold engine of the DGX02+DGX03 pool (``/metrics``, plus
   ``/health`` when a prefill has just finished): glm.
 
@@ -59,12 +60,14 @@ __all__ = [
 
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 #: alias -> Ollama tag of the light models served on DGX01.
-DEFAULT_OLLAMA_MODELS = {"qwen": "qwen3.8-orca:q8-qwen38",
-                         "gemma": "gemma4-31b-heretic:q8"}
+# Ollama was retired on DGX01 on 5 December 2026; kept configurable.
+DEFAULT_OLLAMA_MODELS = {}
+#: Standalone llama-server processes polled directly: alias -> local port.
+DEFAULT_SERVERS = {"qwen": 18090}
 DEFAULT_POOL_URL = "http://192.168.0.2:8888"
 DEFAULT_POOL_ALIAS = "glm"
 #: Display / storage order of the aliases.
-MODEL_ORDER = ("qwen", "gemma", "glm")
+MODEL_ORDER = ("qwen", "glm")
 
 POLL_SECONDS = 1.0
 HTTP_TIMEOUT_SECONDS = 2.0
@@ -209,13 +212,14 @@ class ThroughputSampler:
     accounting can be tested without a network, /proc or real time.
     """
 
-    def __init__(self, ollama_url=DEFAULT_OLLAMA_URL, ollama_models=None,
+    def __init__(self, ollama_url=DEFAULT_OLLAMA_URL, ollama_models=None, servers=None,
                  pool_url=DEFAULT_POOL_URL, pool_alias=DEFAULT_POOL_ALIAS,
                  interval_seconds=POLL_SECONDS, http=None, runner_finder=None,
                  clock=None, wall=None):
         self._ollama_url = ollama_url.rstrip("/") if ollama_url else None
         self._ollama_models = dict(DEFAULT_OLLAMA_MODELS
                                    if ollama_models is None else ollama_models)
+        self._servers = dict(servers or {})  # build_sampler supplies DEFAULT_SERVERS
         self._pool_url = pool_url.rstrip("/") if pool_url else None
         self._pool_alias = pool_alias
         self._interval = float(interval_seconds)
@@ -225,7 +229,8 @@ class ThroughputSampler:
         self._clock = clock if clock is not None else time.monotonic
         self._wall = wall if wall is not None else time.time
 
-        aliases = list(self._ollama_models)
+        aliases = list(self._ollama_models) + [a for a in self._servers
+                                               if a not in self._ollama_models]
         if self._pool_url and pool_alias:
             aliases.append(pool_alias)
         self.aliases = tuple(sorted(
@@ -282,7 +287,7 @@ class ThroughputSampler:
 
     # -- one poll of every source -------------------------------------------
     def tick(self):
-        if self._ollama_url and self._ollama_models:
+        if (self._ollama_url and self._ollama_models) or self._servers:
             self._tick_ollama()
         if self._pool_url and self._pool_alias:
             self._tick_pool()
@@ -310,18 +315,20 @@ class ThroughputSampler:
         self._scan_at = now
         runners = []
         unknown = False
-        for blob, port in self._find_runners():
+        for blob, port in (self._find_runners() if self._ollama_models else ()):
             alias = self._blob_alias.get(blob)
             if alias is None:
                 unknown = True
                 continue
             runners.append((alias, port))
+        runners.extend(self._servers.items())
         self._runners = runners
         return unknown
 
     def _tick_ollama(self):
         now = self._clock()
-        if self._map_at is None or now - self._map_at >= MAP_REFRESH_SECONDS:
+        if self._ollama_models and (self._map_at is None
+                                    or now - self._map_at >= MAP_REFRESH_SECONDS):
             self._refresh_map(now)
         if self._scan_at is None or now - self._scan_at >= RESCAN_SECONDS:
             if self._rescan(now) and (self._map_attempt is None
@@ -342,7 +349,7 @@ class ThroughputSampler:
             self._apply_slots(alias, port, slots)
             seen.add(alias)
         with self._lock:
-            for alias in self._ollama_models:
+            for alias in list(self._ollama_models) + list(self._servers):
                 if alias not in seen:
                     self._state[alias] = "unloaded"
         if failed:
@@ -507,6 +514,11 @@ def build_sampler(cfg):
             isinstance(k, str) and k and isinstance(v, str) and v
             for k, v in models.items()):
         raise ValueError("throughput.ollama_models must map aliases to tags")
+    servers = cfg.get("servers", DEFAULT_SERVERS)
+    if not isinstance(servers, dict) or not all(
+            isinstance(k, str) and k and isinstance(v, int) and 0 < v < 65536
+            for k, v in servers.items()):
+        raise ValueError("throughput.servers must map aliases to local ports")
     for key in ("ollama_url", "pool_url", "pool_alias"):
         value = cfg.get(key)
         if value is not None and not isinstance(value, str):
@@ -514,5 +526,6 @@ def build_sampler(cfg):
     return ThroughputSampler(
         ollama_url=cfg.get("ollama_url", DEFAULT_OLLAMA_URL),
         ollama_models=models,
+        servers=servers,
         pool_url=cfg.get("pool_url", DEFAULT_POOL_URL),
         pool_alias=cfg.get("pool_alias", DEFAULT_POOL_ALIAS))

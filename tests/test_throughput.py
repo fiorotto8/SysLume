@@ -289,11 +289,12 @@ class TestHelpers(unittest.TestCase):
     def test_build_sampler_config(self):
         self.assertIsNone(build_sampler({"enabled": False}))
         default = build_sampler(None)
-        self.assertEqual(default.aliases, ("qwen", "gemma", "glm"))
+        self.assertEqual(default.aliases, ("qwen", "glm"))
         custom = build_sampler({"ollama_models": {"qwen": "a:b"},
                                 "pool_url": None})
         self.assertEqual(custom.aliases, ("qwen",))
-        for bad in ([], {"ollama_models": {"qwen": 3}}, {"pool_url": 5}):
+        for bad in ([], {"ollama_models": {"qwen": 3}}, {"pool_url": 5},
+                    {"servers": {"qwen": "18090"}}, {"servers": {"qwen": 0}}):
             with self.assertRaises(ValueError):
                 build_sampler(bad)
 

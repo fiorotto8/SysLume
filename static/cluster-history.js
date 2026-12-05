@@ -44,9 +44,8 @@ window.SysClusterHistory = (() => {
     {metric: "swap_used_bytes", title: "Swap used", unit: "GiB", factor: 1073741824},
   ].map(g => Object.assign({}, g, {keys: NODES}));
   // Per-model token throughput from /api/history/service: one colour per
-  // model (qwen keeps DGX01's colour, glm DGX02's, gemma its own).
-  const MODELS = [["qwen", "qwen · DGX01", "--chart-1"], ["gemma", "gemma · DGX01", "--chart-4"],
-    ["glm", "glm · DGX02+03", "--chart-2"]];
+  // model (qwen keeps DGX01's colour, glm DGX02's).
+  const MODELS = [["qwen", "qwen · DGX01", "--chart-1"], ["glm", "glm · DGX02+03", "--chart-2"]];
   const MODEL_GROUPS = [
     {source: "service", title: "Generation speed", unit: "tok/s", empty: "No generation in this time range",
      keys: MODELS.map(m => [`tps_${m[0]}_decode`, m[1]]), colors: MODELS.map(m => m[2])},

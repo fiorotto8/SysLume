@@ -8,12 +8,12 @@ window.SysClusterRender = (() => {
   const NODE_IDS = ["dgx01", "dgx02", "dgx03"];
   const NODE_LABEL = {dgx01: "DGX01", dgx02: "DGX02", dgx03: "DGX03"};
   const NODE_ROLE = {
-    dgx01: "control · qwen + gemma (Ollama)",
+    dgx01: "control · qwen (Qwen4, llama.cpp)",
     dgx02: "glm rank 0 · API 192.168.0.2:8888",
     dgx03: "glm rank 1",
   };
-  // DGX01 Ollama models behind the two light aliases.
-  const LIGHT_MODELS = [["qwen", "qwen3.8-orca:q8-qwen38"], ["gemma", "gemma4-31b-heretic:q8"]];
+  // DGX01 light model (llama.cpp server) behind the qwen alias.
+  const LIGHT_MODELS = [["qwen", "qwen4"]];
   const MODE_LABEL = {
     split: "Split", independent: "Independent (legacy)", pooled: "Pooled · glm",
     "heavy-qwen": "Heavy · Qwen", "heavy-deepseek": "Heavy · DeepSeek",
@@ -121,15 +121,12 @@ window.SysClusterRender = (() => {
     return result;
   }
 
-  // DGX01 light models: resident / installed / missing, from its Ollama component.
+  // DGX01 light model: ready / down, from the controller's light-server check.
   function lightModels(snapshot) {
-    const n = snapshot && snapshot.nodes && snapshot.nodes.dgx01;
-    const models = (n && n.sample && n.sample.components && n.sample.components.ollama &&
-      n.sample.components.ollama.models) || {};
-    return LIGHT_MODELS.map(([alias, model]) => {
-      const e = models[model];
-      return {alias, model, state: !e ? "missing" : e.resident ? "resident" : e.installed ? "installed" : "missing"};
-    });
+    const d = (snapshot && snapshot.cluster && snapshot.cluster.raw && snapshot.cluster.raw.dgx01) || {};
+    const served = Array.isArray(d.light_server_models) ? d.light_server_models : [];
+    return LIGHT_MODELS.map(([alias, model]) => ({alias, model,
+      state: d.light_server_up === true && served.includes(model) ? "ready" : "down"}));
   }
 
   function inferencePanel(snapshot) {
@@ -138,7 +135,7 @@ window.SysClusterRender = (() => {
     const backends = inferenceBackends(snapshot);
     const rows = [];
     lightModels(snapshot).forEach(l => rows.push(line(`${l.alias} · DGX01`, l.state,
-      l.state === "resident" ? "good" : l.state === "installed" ? "warn" : "bad")));
+      l.state === "ready" ? "good" : "bad")));
     (mode === "pooled" ? ["pool"] : ["dgx02", "dgx03", "pool"]).forEach(id => {
       const e = backends[id];
       const expectedActive = mode === "pooled" ? id === "pool" : id !== "pool";
@@ -311,7 +308,7 @@ window.SysClusterRender = (() => {
       return t && has(t.decode_tps) ? ` ${tps(t.decode_tps)} tok/s` : "";
     };
     const serving = id === "dgx01"
-      ? lightModels(snapshot).map(l => `${l.alias}${l.state === "resident" ? "" : " (" + l.state + ")"}${speed(l.alias)}`).join(" · ")
+      ? lightModels(snapshot).map(l => `${l.alias}${l.state === "ready" ? "" : " (" + l.state + ")"}${speed(l.alias)}`).join(" · ")
       : currentInference
         ? backend.alias + (snapshot.cluster.transitioning ? " · transitioning" : backend.ready ? " · ready" : " · unavailable")
           + (mode === "pooled" && speed("glm") ? " ·" + speed("glm") : "")
@@ -414,8 +411,7 @@ window.SysClusterRender = (() => {
   // Speeds are tokens per second while the model was generating (or reading
   // the prompt) in the last 15 s window; idle models show their last speed.
   const MODEL_INFO = [
-    {alias: "qwen", where: "DGX01 · Ollama"},
-    {alias: "gemma", where: "DGX01 · Ollama"},
+    {alias: "qwen", where: "DGX01 · llama.cpp (Qwen4)"},
     {alias: "glm", where: "DGX02 + DGX03 · TensorFold"},
   ];
   const TP_STATE = {busy: ["online", "busy"], idle: ["unknown", "idle"], unloaded: ["stale", "not loaded"],

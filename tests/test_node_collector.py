@@ -172,8 +172,8 @@ class FailureIsolationTests(NodeCollectorTestCase):
                      "ollama_context_tokens_max": None}))
         s = self.collector(readers, "dgx01").collect()
         # Successful observation of an offline endpoint: still a complete
-        # snapshot; on DGX01, which serves with Ollama, the reader warning
-        # surfaces at the top level.
+        # snapshot. Since 5 December 2026 no node serves with Ollama (DGX01
+        # runs Qwen4 on llama.cpp), so an offline Ollama is not a warning.
         self.assertEqual(s["status"], "ok")
         self.assertEqual(readers["system"].calls, 1)
         self.assertEqual(readers["processes"].calls, 1)
@@ -184,7 +184,7 @@ class FailureIsolationTests(NodeCollectorTestCase):
                          ["ollama_daemon_count"], 1)
         self.assertEqual(s["metrics"]["ollama_up"], 0)
         self.assertIsNone(s["metrics"]["ollama_models_installed"])
-        self.assertTrue(any("unreachable" in w for w in s["warnings"]))
+        self.assertFalse(any("unreachable" in w for w in s["warnings"]))
         self.assertEqual(s["node_id"], "dgx01")
 
     def test_offline_ollama_on_a_worker_is_not_a_warning(self):
@@ -431,15 +431,8 @@ class LiveDgx01SmokeTests(unittest.TestCase):
         self.assertLess(m["mem_unified_used_bytes"],
                         m["mem_unified_total_bytes"] + 1)
         self.assertIsNone(m["gpu_vram_used_bytes"])  # [N/A] on this driver
-        self.assertGreater(m["ollama_up"], 0)
-        self.assertIsNotNone(m["ollama_models_installed"])
-        self.assertLessEqual(m["ollama_models_resident"],
-                             m["ollama_models_installed"])
-        self.assertGreaterEqual(m["ollama_daemon_count"], 1)
-        # Component detail agrees with flattened counters:
-        self.assertEqual(
-            len(s["components"]["ollama"]["installed_models"]),
-            m["ollama_models_installed"])
+        # Ollama was retired on DGX01 on 5 December 2026: still read, never required.
+        self.assertIn("ollama_up", m)
 
 
 if __name__ == "__main__":

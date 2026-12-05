@@ -227,10 +227,8 @@ async function testCurrentModes() {
 async function testCompareAndBars() {
   const ts = 1_760_002_000;
   const cur = fx.pooledCurrent(ts);
-  // DGX01 serves the two light models; mark them resident in its Ollama component.
-  const comp = cur.snapshot.nodes.dgx01.sample.components.ollama;
-  comp.models["qwen3.8-orca:q8-qwen38"] = {installed: true, resident: true, disk_size_bytes: 29e9};
-  comp.models["gemma4-31b-heretic:q8"] = {installed: true, resident: false, disk_size_bytes: 33e9};
+  // DGX01 serves qwen (Qwen4) on llama.cpp; the controller reports the server as up.
+  cur.snapshot.cluster.raw.dgx01 = {light_server_up: true, light_server_models: ["qwen4"]};
   cur.throughput = {ts, seconds: 15, error: null, models: {
     qwen: {state: "busy", active: true, decode_tps: 14.7, prefill_tps: 850.2, tokens_out: 210,
            last_decode_tps: 14.7, last_decode_ts: ts, last_prefill_tps: 850.2, last_prefill_ts: ts},
@@ -244,21 +242,20 @@ async function testCompareAndBars() {
   assert(chartPanels.length === 11, "compare view renders 9 node + 2 model charts, got " + chartPanels.length);
   const chartText = subtreeText(el(doc, "charts"));
   ["GPU utilization", "Free memory", "GPU power", "DGX01", "DGX02", "DGX03",
-   "Generation speed", "Prefill speed", "qwen · DGX01", "gemma · DGX01", "glm · DGX02+03"].forEach(s =>
+   "Generation speed", "Prefill speed", "qwen · DGX01", "glm · DGX02+03"].forEach(s =>
     assert(chartText.includes(s), "compare charts show " + s));
   const svcUrl = global._fetched.find(u => u.startsWith("/api/history/service"));
   assert(svcUrl && /tps_glm_decode/.test(svcUrl) && /tps_qwen_prefill/.test(svcUrl), "model charts query the service history");
   const genChart = SysClusterHistory.MODEL_GROUPS[0];
-  assert(genChart.colors.join() === "--chart-1,--chart-4,--chart-2", "each model keeps its own colour");
+  assert(genChart.colors.join() === "--chart-1,--chart-2", "each model keeps its own colour");
 
   const tiles = findDescendants(el(doc, "throughput"), n => hasClass(n, "tp-tile"));
-  assert(tiles.length === 3, "one throughput tile per model, got " + tiles.length);
+  assert(tiles.length === 2, "one throughput tile per model, got " + tiles.length);
   const tileText = tiles.map(t => subtreeText(t));
   assert(tileText[0].includes("qwen") && tileText[0].includes("14.7") && tileText[0].includes("tok/s generating"), "qwen live speed: " + tileText[0]);
   assert(/850 tok\/s/.test(tileText[0]) && tileText[0].includes("210"), "qwen prefill and tokens generated");
-  assert(tileText[1].includes("6.4") && tileText[1].includes("last, 10 min ago") && tileText[1].includes("idle"), "gemma shows its last speed: " + tileText[1]);
-  assert(findDescendants(tiles[1], n => hasClass(n, "tp-main") && hasClass(n, "last")).length === 1, "an idle model's speed is styled as past");
-  assert(/1,?332 tok\/s \(last\)/.test(tileText[2]) && tileText[2].includes("36.0"), "glm decode and last prefill: " + tileText[2]);
+  assert(/1,?332 tok\/s \(last\)/.test(tileText[1]) && tileText[1].includes("36.0"), "glm decode and last prefill: " + tileText[1]);
+  assert(!tileText.some(t => t.includes("gemma")), "no tile for the retired gemma");
   assert(/across 3 nodes/.test(subtreeText(el(doc, "hist-summary"))), "summary counts samples across 3 nodes");
 
   const merged = SysClusterHistory.mergeNodes(nodeHistoryFixture(ts, 300), "gpu_percent");
@@ -271,13 +268,13 @@ async function testCompareAndBars() {
   assert(cards.every(c => findDescendants(c, n => hasClass(n, "bar-mark")).length === 1), "memory bar carries the 16 GiB marker");
   const gridText = subtreeText(grid);
   assert(/GiB free/.test(gridText), "free memory shown in GiB");
-  assert(gridText.includes("qwen 14.7 tok/s · gemma (installed)"), "DGX01 card lists its light models with live speed");
+  assert(gridText.includes("qwen 14.7 tok/s") && !gridText.includes("gemma"), "DGX01 card lists qwen with live speed");
   assert(gridText.includes("glm · ready · 36.0 tok/s"), "pool cards show the glm speed");
   const banner = subtreeText(el(doc, "cluster-banner"));
   assert(banner.includes("Pooled · glm"), "pooled mode labelled glm");
   const rows = findDescendants(el(doc, "cluster-banner"), n => hasClass(n, "status-line"));
-  assert(rows.some(n => subtreeText(n).includes("qwen · DGX01") && subtreeText(n).includes("resident")), "qwen resident on DGX01");
-  assert(rows.some(n => subtreeText(n).includes("gemma · DGX01") && subtreeText(n).includes("installed")), "gemma installed state shown");
+  assert(rows.some(n => subtreeText(n).includes("qwen · DGX01") && subtreeText(n).includes("ready")), "qwen ready on DGX01");
+  assert(!rows.some(n => subtreeText(n).includes("gemma")), "no row for the retired gemma");
   console.log("PASS compare charts, performance bars and light models");
 }
 

@@ -49,7 +49,7 @@ SCHEMA_VERSION = 1
 #: Ollama that does start on a worker shows up in its metrics.
 NODE_CONFIG = {
     "dgx01": {"ollama_endpoint": "http://127.0.0.1:11434",
-              "ollama_expected": True},
+              "ollama_expected": False},
     "dgx02": {"ollama_endpoint": "http://192.168.0.2:11434",
               "ollama_expected": False},
     "dgx03": {"ollama_endpoint": "http://192.168.2.2:11434",
