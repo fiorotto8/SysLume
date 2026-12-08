@@ -188,17 +188,18 @@ CPU, GPU, memory (with a marker where 16 GiB would remain free), GPU power and
 GPU temperature bars, and the history charts compare one metric across all
 three nodes, each node in its own colour (or show one node in detail). It
 supports `pooled` (one model across both workers, `glm`) next to DGX01's local
-`qwen` and `gemma`, the legacy `independent` mode, and historical split/heavy data.
+`qwen`, and historical independent, split and heavy data.
 
-A model-throughput panel shows, for `qwen`, `gemma` and `glm`, generation and
+A model-throughput panel shows, for `qwen` and `glm`, generation and
 prefill tokens per second while each model works and how many tokens it
 generated in the last 15 s; an idle model shows its last measured speed. A
-sampler thread reads them once a second, read-only, from each Ollama runner's
-`/slots` on DGX01 and from the TensorFold `/metrics` of the DGX02+DGX03 pool, and
-every 15 s cycle stores one window per model (`tps_<model>_decode`,
-`tps_<model>_prefill`, `tok_<model>_out`). The compare charts plot both speeds
-over time. An optional `throughput` block in `app.json` overrides the light-model
-tags (`ollama_models`), the endpoints, or disables the sampler (`enabled: false`).
+sampler thread reads them once a second, read-only, from the `/slots` of DGX01's
+`qwen` llama-server (port 18090) and from the TensorFold `/metrics` of the
+DGX02+DGX03 pool, and every 15 s cycle stores one window per model
+(`tps_<model>_decode`, `tps_<model>_prefill`, `tok_<model>_out`). The compare charts plot both speeds
+over time. An optional `throughput` block in `app.json` overrides the local
+servers (`servers`, alias to port), the pool endpoint, or disables the sampler
+(`enabled: false`).
 Readiness comes from the controller's endpoint/model observations; pooled
 readiness also requires both ranks. Queue, KV, and token counters remain
 unknown when unavailable. For these modes the service collector reuses the
